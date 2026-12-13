@@ -458,7 +458,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 4-Column Quick Action Feature Cards Row (matching Screenshot 2)
+            // 4-Column Quick Action Feature Cards Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

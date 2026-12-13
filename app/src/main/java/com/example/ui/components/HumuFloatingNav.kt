@@ -100,7 +100,7 @@ fun HumuFloatingBottomBar(
             }
         }
 
-        // Center Docked Glowing 3D Orb (matching screenshot)
+        // Center Docked Glowing 3D Orb
         Box(
             modifier = Modifier
                 .offset(y = (-14).dp)

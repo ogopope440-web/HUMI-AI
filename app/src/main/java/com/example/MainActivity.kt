@@ -372,7 +372,7 @@ fun HumuMainShell(
             }
         }
 
-        // Full-Screen Cosmic 3D Planet Orb Overlay (Screenshot 1)
+        // Full-Screen Cosmic 3D Planet Orb Overlay
         AnimatedVisibility(
             visible = showLiveOrbScreen,
             enter = fadeIn() + slideInVertically { it / 4 },

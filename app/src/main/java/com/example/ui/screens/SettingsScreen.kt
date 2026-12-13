@@ -178,7 +178,7 @@ fun SettingsScreen(
                 )
             }
 
-            // Section 1: AI SETTINGS (matching Screenshot 3!)
+            // Section 1: AI SETTINGS
             item {
                 SettingsSectionHeader(
                     title = "AI SETTINGS",
@@ -219,7 +219,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 2: APP SETTINGS (matching Screenshot 3!)
+            // Section 2: APP SETTINGS
             item {
                 SettingsSectionHeader(
                     title = "APP SETTINGS",
@@ -262,7 +262,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 3: ABOUT (matching Screenshot 3!)
+            // Section 3: ABOUT
             item {
                 SettingsSectionHeader(
                     title = "ABOUT",
