@@ -34,13 +34,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AssistChip
@@ -106,7 +105,7 @@ fun HomeScreen(
     onToggleTheme: () -> Unit,
     onCycleLanguage: () -> Unit,
     onOpenChatTab: () -> Unit,
-    onOpenControlsTab: () -> Unit,
+    onOpenHistoryTab: () -> Unit,
     onOpenSettingsTab: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
@@ -181,10 +180,10 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeroTopIconButton(
-                        icon = Icons.Rounded.Menu,
-                        description = "Open Controls",
-                        tag = "home_menu_button",
-                        onClick = onOpenControlsTab
+                        icon = Icons.Rounded.History,
+                        description = "Open History",
+                        tag = "home_history_button",
+                        onClick = onOpenHistoryTab
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -483,19 +482,19 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
                 HomeFeatureCard(
-                    icon = Icons.Rounded.Apps,
-                    title = if (useBn) "অ্যাপস" else "Apps",
-                    subtitle = if (useBn) "খুলুন, ম্যানেজ" else "Open & manage",
-                    tag = "card_apps",
-                    onClick = onOpenControlsTab,
+                    icon = Icons.Rounded.GraphicEq,
+                    title = if (useBn) "ভয়েস" else "Voice",
+                    subtitle = if (useBn) "সব কাজ মুখেই" else "Control by voice",
+                    tag = "card_voice",
+                    onClick = onTapOrb,
                     modifier = Modifier.weight(1f)
                 )
                 HomeFeatureCard(
-                    icon = Icons.Rounded.TouchApp,
-                    title = if (useBn) "কন্ট্রোল" else "Control",
-                    subtitle = if (useBn) "স্ক্রল, ট্যাপ" else "Tap, scroll",
-                    tag = "card_control",
-                    onClick = onOpenControlsTab,
+                    icon = Icons.Rounded.History,
+                    title = if (useBn) "হিস্টোরি" else "History",
+                    subtitle = if (useBn) "আগের কথা ও কাজ" else "Chats & actions",
+                    tag = "card_history",
+                    onClick = onOpenHistoryTab,
                     modifier = Modifier.weight(1f)
                 )
             }

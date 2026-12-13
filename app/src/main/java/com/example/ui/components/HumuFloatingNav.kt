@@ -73,7 +73,7 @@ fun HumuFloatingBottomBar(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val leftTabs = listOf(HumuTab.HOME, HumuTab.CHAT)
-                val rightTabs = listOf(HumuTab.CONTROL, HumuTab.SETTINGS)
+                val rightTabs = listOf(HumuTab.HISTORY, HumuTab.SETTINGS)
 
                 leftTabs.forEach { tab ->
                     FloatingNavItem(

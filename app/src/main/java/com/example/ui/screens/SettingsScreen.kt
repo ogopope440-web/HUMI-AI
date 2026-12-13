@@ -241,17 +241,13 @@ fun SettingsScreen(
                         SettingsRowItem(
                             icon = Icons.Rounded.AdminPanelSettings,
                             title = "Phone control",
-                            subtitle = "Accessibility, scroll, apps & quick actions",
+                            subtitle = "Background voice control, screen reading & scroll",
                             badgeText = if (isAccessibilityConnected) "Active" else "Turn on",
                             badgeColor = if (isAccessibilityConnected) Color(0xFF0E4A42) else Color(0xFF4B3715),
                             badgeTextColor = if (isAccessibilityConnected) Color(0xFF39E5B6) else Color(0xFFFFC15A),
                             tag = "settings_phone_control_row",
                             onClick = {
-                                if (!isAccessibilityConnected) {
-                                    HumuAccessibilityBridge.openAccessibilitySettings(context)
-                                } else {
-                                    onOpenControlsTab()
-                                }
+                                HumuAccessibilityBridge.openAccessibilitySettings(context)
                             }
                         )
                         SettingsRowDivider()
