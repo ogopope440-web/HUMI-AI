@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">HUMU AI</string>
+    <string name="accessibility_service_description">HUMU AI uses Accessibility access solely when you ask it to scroll, tap buttons, navigate Back/Home/Recents, read on-screen text, or automate phone tasks hands-free.</string>
+    <string name="widget_description">Tap to talk directly with HUMU AI from your home screen</string>
+    <string name="widget_tap_to_talk">Tap to talk to HUMU</string>
+    <string name="widget_boss_greeting">Hi Rakib! Ask me anything</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "HUMU AI",
+  "description": "Voice-first Bengali & English AI personal assistant with Accessibility screen control, app management, Gemini & Groq AI brain, offline support, and home widget.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

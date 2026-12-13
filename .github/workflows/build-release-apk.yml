@@ -1,0 +1,90 @@
+name: Build and Release HUMU AI APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore debug keystore for APK signing
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest
+
+      - name: Build APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p release-apk
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk release-apk/HUMU-AI.apk
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk release-apk/HUMU-AI.apk
+          fi
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HUMU-AI-APK
+          path: release-apk/HUMU-AI.apk
+
+      - name: Replace old APK and publish latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Remove previous 'latest' release and old APK if present
+          if gh release view latest >/dev/null 2>&1; then
+            gh release delete latest --yes --cleanup-tag || true
+          fi
+
+          # Clean up any leftover automated releases so only the newest APK remains in Releases
+          for tag in $(gh release list --limit 20 --json tagName -q '.[].tagName'); do
+            if [ "$tag" = "latest" ] || [[ "$tag" == humu-v* ]]; then
+              gh release delete "$tag" --yes --cleanup-tag || true
+            fi
+          done
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(date -u +'%Y-%m-%d %H:%M UTC')"
+          gh release create latest "release-apk/HUMU-AI.apk" \
+            --title "HUMU AI APK (Build #${{ github.run_number }})" \
+            --notes "Latest HUMU AI Android APK built automatically from commit \`${SHORT_SHA}\` at ${BUILD_TIME}. Previous release APK was removed and replaced." \
+            --target "${{ github.sha }}"

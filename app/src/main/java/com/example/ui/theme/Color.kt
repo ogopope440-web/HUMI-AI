@@ -1,0 +1,45 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Cosmic Aurora Dark Palette (matching Home & Live Orb UI)
+val DarkBackground = Color(0xFF080716)
+val DarkSurface = Color(0xFF13122A)
+val DarkSurfaceVariant = Color(0xFF1B1938)
+val DarkPrimary = Color(0xFF8B6BFF)
+val DarkOnPrimary = Color(0xFFFFFFFF)
+val DarkPrimaryContainer = Color(0xFF2B2459)
+val DarkOnPrimaryContainer = Color(0xFFE6DEFF)
+val DarkSecondary = Color(0xFF33E6FF)
+val DarkOnSecondary = Color(0xFF00242B)
+val DarkSecondaryContainer = Color(0xFF0E3A47)
+val DarkOnSecondaryContainer = Color(0xFFB5F7FF)
+val DarkTertiary = Color(0xFFFF7272)
+val DarkOnTertiary = Color(0xFF3A0008)
+val DarkTextPrimary = Color(0xFFF3F4FF)
+val DarkTextSecondary = Color(0xFFA7A8C8)
+val DarkOutline = Color(0xFF2D2B52)
+
+// Soft Pearl Aurora Light Palette
+val LightBackground = Color(0xFFF5F5FC)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFE9E7F7)
+val LightPrimary = Color(0xFF5D42E6)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFE4DEFF)
+val LightOnPrimaryContainer = Color(0xFF1C0C5B)
+val LightSecondary = Color(0xFF007D96)
+val LightOnSecondary = Color(0xFFFFFFFF)
+val LightSecondaryContainer = Color(0xFFC5F2FF)
+val LightOnSecondaryContainer = Color(0xFF002530)
+val LightTertiary = Color(0xFFD93E5A)
+val LightOnTertiary = Color(0xFFFFFFFF)
+val LightTextPrimary = Color(0xFF141328)
+val LightTextSecondary = Color(0xFF565574)
+val LightOutline = Color(0xFFD0CEE8)
+
+// Shared Orb & Gradient Accents
+val OrbTealCore = Color(0xFF3AD8CE)
+val OrbTealDeep = Color(0xFF0E5E67)
+val OrbGoldRing = Color(0xFFF5A623)
+val OrbEmeraldActive = Color(0xFF20D67B)
