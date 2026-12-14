@@ -98,6 +98,7 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
     val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
     val voiceError: StateFlow<String?> = voiceManager.voiceError
+    val activeVoiceStatus: StateFlow<String> = voiceManager.activeVoiceStatus
     val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
 
     private val _isLiveCallActive = MutableStateFlow(false)
@@ -156,6 +157,9 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                     volume = current.voiceVolume,
                     voiceName = current.selectedVoiceName,
                     languageMode = current.languageMode,
+                    geminiVoice = current.geminiVoiceName,
+                    geminiModel = current.geminiVoiceModel,
+                    customGeminiKey = current.customGeminiApiKey,
                     elevenApiKey = current.elevenLabsApiKey,
                     elevenVoice = current.elevenLabsVoiceId,
                     elevenModel = current.elevenLabsModel
@@ -827,6 +831,25 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setElevenLabsModel(modelId: String) {
         viewModelScope.launch { prefsRepo.updateElevenLabsModelOnly(modelId) }
+    }
+
+    fun setGeminiVoice(voiceId: String) {
+        viewModelScope.launch { prefsRepo.updateGeminiVoiceName(voiceId) }
+    }
+
+    fun setGeminiVoiceModel(modelId: String) {
+        viewModelScope.launch { prefsRepo.updateGeminiVoiceModel(modelId) }
+    }
+
+    fun previewGeminiVoice(voiceId: String) {
+        val current = settings.value
+        val firstName = current.bossName.substringBefore(" ").ifBlank { "Rakib" }
+        val sample = if (current.languageMode == LanguageMode.ENGLISH) {
+            "Hi $firstName Boss! I am HUMU speaking in your pure female cloud voice."
+        } else {
+            "হ্যালো $firstName বস! আমি হুমু বলছি, আমার মেয়ে কণ্ঠটা এখন কেমন লাগছে?"
+        }
+        voiceManager.previewGeminiFemaleVoice(sample, voiceId, current.languageMode)
     }
 
     fun refreshDeviceVoices() {

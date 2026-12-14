@@ -34,10 +34,20 @@ enum class BrainEngine(val title: String, val subtitle: String) {
 }
 
 enum class PersonalityMode(val label: String, val promptHint: String) {
-    CARING("Caring Companion", "Be deeply warm, caring, affectionate, and attentive to Boss Rakib's health and mood."),
-    BESTIE("Friendly Bestie", "Talk like a fun, cheerful, close friend with natural Bangladeshi warmth."),
-    PROFESSIONAL("Smart Assistant", "Be crisp, polite, efficient, and focused on getting things done quickly."),
-    PLAYFUL("Playful & Witty", "Be lighthearted, witty, and charming while still helpful.")
+    FRIENDLY("Friendly", "Talk like a warm, caring, close friend in natural everyday Bangladeshi Bengali or English."),
+    PROFESSIONAL("Professional", "Be crisp, polite, smart, and efficient like a top personal executive assistant."),
+    CHEERFUL("Cheerful", "Be upbeat, bright, cheerful, warm, and energetic in every reply."),
+    CALM("Calm", "Be gentle, soothing, peaceful, patient, and reassuring."),
+    GF_MODE("GF Mode", "Be deeply warm, sweet, affectionate, attentive, and loving like a caring companion for Boss Rakib, keeping everything natural and respectful.");
+
+    companion object {
+        fun fromStored(raw: String?): PersonalityMode = when (raw) {
+            "CARING" -> GF_MODE
+            "BESTIE" -> FRIENDLY
+            "PLAYFUL" -> CHEERFUL
+            else -> entries.firstOrNull { it.name == raw } ?: GF_MODE
+        }
+    }
 }
 
 enum class ResponseStyle(val label: String, val promptHint: String) {
@@ -58,8 +68,36 @@ enum class FemaleVoicePreset(
     TANIA_SMART("Tania (Fast & Smart)", "Sharp, expressive & quick response", 1.17f, 1.18f)
 }
 
+enum class GeminiFemaleVoice(
+    val voiceId: String,
+    val title: String,
+    val subtitle: String
+) {
+    ZEPHYR("Zephyr", "Zephyr - Bright", "Bright, cheerful & crystal-clear female (Recommended)"),
+    AOEDE("Aoede", "Aoede - Breezy", "Warm, caring & natural conversational female"),
+    KORE("Kore", "Kore - Firm", "Clear, smart & confident assistant female"),
+    LEDA("Leda", "Leda - Youthful", "Sweet, soft & friendly female"),
+    AUTONOE("Autonoe", "Autonoe - Warm", "Lively, expressive & affectionate female"),
+    CALLIRRHOE("Callirrhoe", "Callirrhoe - Easy-going", "Smooth, relaxed & natural female"),
+    DESPINA("Despina", "Despina - Smooth", "Gentle, polite & melodic female"),
+    SULAFAT("Sulafat", "Sulafat - Affectionate", "Deeply warm & caring companion female"),
+    VINDEMIATRIX("Vindemiatrix", "Vindemiatrix - Calm", "Soothing, peaceful & soft female"),
+    OFF("", "Off - Google Online Female", "Streams Google online neural female voice")
+}
+
+enum class GeminiVoiceModel(
+    val modelId: String,
+    val title: String,
+    val subtitle: String
+) {
+    GEMINI_3_1_FLASH_TTS("gemini-3.1-flash-tts-preview", "Gemini 3.1 Flash TTS", "Latest natural human-like studio female (Recommended)"),
+    GEMINI_2_5_FLASH_TTS("gemini-2.5-flash-preview-tts", "Gemini 2.5 Flash TTS", "Fast & expressive Bengali/English female"),
+    GEMINI_2_5_PRO_TTS("gemini-2.5-pro-preview-tts", "Gemini 2.5 Pro TTS", "Rich expressive studio female narration"),
+    GOOGLE_ONLINE("google-online-female", "Google Online Female", "Instant streaming Google online neural female voice")
+}
+
 enum class ElevenLabsVoice(val voiceId: String, val displayName: String) {
-    OFF("", "Off - using device female voice"),
+    OFF("", "Off • Using Gemini / Google Online Female"),
     RACHEL("21m00Tcm4TlvDq8ikWAM", "Rachel • Warm Calm Female"),
     SARAH("EXAVITQu4vr4xnSDxMaL", "Sarah • Soft Expressive Female"),
     ARIA("9BWtsMINqrJLrRacOk9x", "Aria • Clear Bright Female"),
@@ -74,7 +112,7 @@ data class HumuSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val languageMode: LanguageMode = LanguageMode.BENGALI,
     val brainEngine: BrainEngine = BrainEngine.HUMU_CLOUD,
-    val personalityMode: PersonalityMode = PersonalityMode.CARING,
+    val personalityMode: PersonalityMode = PersonalityMode.GF_MODE,
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val customGeminiApiKey: String = "",
     val customGeminiModel: String = ApiModelUpdater.DEFAULT_GEMINI_MODEL,
@@ -83,9 +121,11 @@ data class HumuSettings(
     val elevenLabsApiKey: String = "",
     val elevenLabsVoiceId: String = "",
     val elevenLabsModel: String = ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL,
-    val ttsPitch: Float = 1.16f,
-    val ttsRate: Float = 1.10f,
-    val voiceVolume: Float = 0.90f,
+    val geminiVoiceName: String = GeminiFemaleVoice.ZEPHYR.voiceId,
+    val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+    val ttsPitch: Float = 1.18f,
+    val ttsRate: Float = 1.08f,
+    val voiceVolume: Float = 0.92f,
     val selectedVoiceName: String = "",
     val autoSpeakReplies: Boolean = true,
     val autoListenOnOpen: Boolean = false,
@@ -108,6 +148,8 @@ class HumuPreferencesRepository(private val context: Context) {
         val ELEVENLABS_KEY = stringPreferencesKey("elevenlabs_key")
         val ELEVENLABS_VOICE = stringPreferencesKey("elevenlabs_voice")
         val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
+        val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
+        val GEMINI_VOICE_MODEL = stringPreferencesKey("gemini_voice_model")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val VOICE_VOLUME = floatPreferencesKey("voice_volume")
@@ -126,8 +168,7 @@ class HumuPreferencesRepository(private val context: Context) {
                 ?: LanguageMode.BENGALI,
             brainEngine = prefs[Keys.BRAIN_ENGINE]?.let { runCatching { BrainEngine.valueOf(it) }.getOrNull() }
                 ?: BrainEngine.HUMU_CLOUD,
-            personalityMode = prefs[Keys.PERSONALITY]?.let { runCatching { PersonalityMode.valueOf(it) }.getOrNull() }
-                ?: PersonalityMode.CARING,
+            personalityMode = PersonalityMode.fromStored(prefs[Keys.PERSONALITY]),
             responseStyle = prefs[Keys.RESPONSE_STYLE]?.let { runCatching { ResponseStyle.valueOf(it) }.getOrNull() }
                 ?: ResponseStyle.BALANCED,
             customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_KEY] ?: "",
@@ -137,9 +178,11 @@ class HumuPreferencesRepository(private val context: Context) {
             elevenLabsApiKey = prefs[Keys.ELEVENLABS_KEY] ?: "",
             elevenLabsVoiceId = prefs[Keys.ELEVENLABS_VOICE] ?: "",
             elevenLabsModel = ApiModelUpdater.normalizeElevenLabsModel(prefs[Keys.ELEVENLABS_MODEL] ?: ""),
-            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.14f,
+            geminiVoiceName = prefs[Keys.GEMINI_VOICE_NAME] ?: GeminiFemaleVoice.ZEPHYR.voiceId,
+            geminiVoiceModel = prefs[Keys.GEMINI_VOICE_MODEL] ?: GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.18f,
             ttsRate = prefs[Keys.TTS_RATE] ?: 1.08f,
-            voiceVolume = prefs[Keys.VOICE_VOLUME] ?: 0.85f,
+            voiceVolume = prefs[Keys.VOICE_VOLUME] ?: 0.92f,
             selectedVoiceName = prefs[Keys.SELECTED_VOICE] ?: "",
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK] ?: true,
             autoListenOnOpen = prefs[Keys.AUTO_LISTEN] ?: false,
@@ -201,6 +244,14 @@ class HumuPreferencesRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.ELEVENLABS_MODEL] = ApiModelUpdater.normalizeElevenLabsModel(modelId)
         }
+    }
+
+    suspend fun updateGeminiVoiceName(voiceId: String) {
+        context.dataStore.edit { it[Keys.GEMINI_VOICE_NAME] = voiceId.trim() }
+    }
+
+    suspend fun updateGeminiVoiceModel(modelId: String) {
+        context.dataStore.edit { it[Keys.GEMINI_VOICE_MODEL] = modelId.trim() }
     }
 
     suspend fun updateVoiceSettings(

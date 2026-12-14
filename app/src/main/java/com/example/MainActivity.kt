@@ -148,6 +148,7 @@ fun HumuMainShell(
     val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
     val aiTurnState by viewModel.aiTurnState.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
+    val activeVoiceStatus by viewModel.activeVoiceStatus.collectAsStateWithLifecycle()
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
     val isTorchOn by viewModel.isTorchOn.collectAsStateWithLifecycle()
@@ -378,6 +379,7 @@ fun HumuMainShell(
                                 testingProvider = testingProvider,
                                 providerTestResults = providerTestResults,
                                 keyTestStatus = keyTestStatus,
+                                activeVoiceStatus = activeVoiceStatus,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetLanguageMode = viewModel::setLanguageMode,
                                 onSetBrainEngine = viewModel::setBrainEngine,
@@ -391,6 +393,9 @@ fun HumuMainShell(
                                 onRefreshElevenLabsCatalog = viewModel::refreshElevenLabsCatalog,
                                 onSetElevenLabsVoice = viewModel::setElevenLabsVoice,
                                 onSetElevenLabsModel = viewModel::setElevenLabsModel,
+                                onSetGeminiVoice = viewModel::setGeminiVoice,
+                                onSetGeminiVoiceModel = viewModel::setGeminiVoiceModel,
+                                onPreviewGeminiVoice = viewModel::previewGeminiVoice,
                                 onApplyFemalePreset = viewModel::applyFemaleVoicePreset,
                                 onRefreshDeviceVoices = viewModel::refreshDeviceVoices,
                                 onPreviewSpecificVoice = viewModel::previewSpecificVoice,

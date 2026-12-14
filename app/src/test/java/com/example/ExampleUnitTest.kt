@@ -269,4 +269,51 @@ class ExampleUnitTest {
     assertEquals("8:0|1", banglishDefaultHourRes?.action?.extra)
     assertTrue(banglishDefaultHourRes?.action?.target?.contains("bank") == true)
   }
+
+  @Test
+  fun voiceAudioHelperFiltersMaleVoicesAndWrapsPcmAudio() {
+    // Confirmed Bengali & English male TTS voices must be blocked
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-in-x-bnd-local"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-in-x-bne-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-bd-x-bng-local"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-bd-x-bnm-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("en-us-x-iom-local"))
+
+    // Confirmed Bengali & English & Gemini female voices must be accepted
+    assertFalse(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-bd-x-ban-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("bn-bd-x-ban-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("bn-in-x-bna-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("bng-x-bnx-network"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("Zephyr"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("Aoede"))
+
+    // Raw 24kHz PCM bytes must be wrapped with a valid 44-byte RIFF/WAVE header
+    val pcm = ByteArray(480) { 0x11 }
+    val (wavBytes, ext) = com.example.voice.VoiceAudioHelper.ensurePlayableAudio(
+      pcm,
+      "audio/L16;codec=pcm;rate=24000"
+    )
+    assertEquals("wav", ext)
+    assertEquals(44 + pcm.size, wavBytes.size)
+    assertEquals('R'.code.toByte(), wavBytes[0])
+    assertEquals('I'.code.toByte(), wavBytes[1])
+    assertEquals('F'.code.toByte(), wavBytes[2])
+    assertEquals('F'.code.toByte(), wavBytes[3])
+    assertEquals('W'.code.toByte(), wavBytes[8])
+    assertEquals('A'.code.toByte(), wavBytes[9])
+    assertEquals('V'.code.toByte(), wavBytes[10])
+    assertEquals('E'.code.toByte(), wavBytes[11])
+    assertEquals(24_000, com.example.voice.VoiceAudioHelper.parseSampleRate("audio/L16;codec=pcm;rate=24000"))
+
+    // Expanded female voices + natural speech cleanup
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("Sulafat"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("Despina"))
+    val cleaned = com.example.voice.VoiceAudioHelper.sanitizeForNaturalSpeech("**হ্যালো বস** 🌟 কেমন আছেন? — সব ঠিক!")
+    assertEquals("হ্যালো বস কেমন আছেন? , সব ঠিক!", cleaned)
+
+    // Backward-compatible PersonalityMode migration
+    assertEquals(com.example.data.prefs.PersonalityMode.GF_MODE, com.example.data.prefs.PersonalityMode.fromStored("CARING"))
+    assertEquals(com.example.data.prefs.PersonalityMode.FRIENDLY, com.example.data.prefs.PersonalityMode.fromStored("BESTIE"))
+    assertEquals(com.example.data.prefs.PersonalityMode.GF_MODE, com.example.data.prefs.PersonalityMode.fromStored("GF_MODE"))
+  }
 }

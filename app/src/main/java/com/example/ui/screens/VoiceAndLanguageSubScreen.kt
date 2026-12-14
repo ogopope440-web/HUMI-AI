@@ -66,6 +66,8 @@ import com.example.ai.ApiModelOption
 import com.example.ai.ElevenRemoteVoice
 import com.example.data.prefs.ElevenLabsVoice
 import com.example.data.prefs.FemaleVoicePreset
+import com.example.data.prefs.GeminiFemaleVoice
+import com.example.data.prefs.GeminiVoiceModel
 import com.example.data.prefs.HumuSettings
 import com.example.data.prefs.LanguageMode
 import com.example.data.prefs.PersonalityMode
@@ -80,12 +82,16 @@ fun VoiceAndLanguageSubScreen(
     elevenLabsModels: List<ApiModelOption>,
     elevenRemoteVoices: List<ElevenRemoteVoice>,
     isRefreshingModels: Boolean,
+    activeVoiceStatus: String,
     onBack: () -> Unit,
     onSetPersonality: (PersonalityMode) -> Unit,
     onSetLanguage: (LanguageMode) -> Unit,
     onSetResponseStyle: (ResponseStyle) -> Unit,
     onSetElevenLabsVoice: (String) -> Unit,
     onSetElevenLabsModel: (String) -> Unit,
+    onSetGeminiVoice: (String) -> Unit,
+    onSetGeminiVoiceModel: (String) -> Unit,
+    onPreviewGeminiVoice: (String) -> Unit,
     onApplyFemalePreset: (FemaleVoicePreset) -> Unit,
     onRefreshDeviceVoices: () -> Unit,
     onRefreshElevenLabsCatalog: (String) -> Unit,
@@ -184,15 +190,24 @@ fun VoiceAndLanguageSubScreen(
             }
 
             item {
-                val activeDeviceVoiceLabel = availableVoices
-                    .firstOrNull { it.name == settings.selectedVoiceName }
-                    ?.displayLabel
-                    ?: (activePreset?.title ?: "Female • Auto (${settings.languageMode.label})")
                 val usingElevenLabs = settings.elevenLabsApiKey.isNotBlank() && settings.elevenLabsVoiceId.isNotBlank()
-                val activeVoiceModelLabel = if (usingElevenLabs) {
-                    "ElevenLabs • ${settings.elevenLabsModel}"
-                } else {
-                    "Device Neural Female (${availableVoices.count { it.isFemaleLikely }} voices)"
+                val usingGeminiVoice = !usingElevenLabs &&
+                    settings.geminiVoiceName.isNotBlank() &&
+                    settings.geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId
+                val activeGeminiVoice = GeminiFemaleVoice.entries
+                    .firstOrNull { it.voiceId.equals(settings.geminiVoiceName, ignoreCase = true) }
+                val activeGeminiModelObj = GeminiVoiceModel.entries
+                    .firstOrNull { it.modelId == settings.geminiVoiceModel }
+                val activeDeviceVoiceLabel = when {
+                    usingElevenLabs -> "ElevenLabs • ${elevenRemoteVoices.firstOrNull { it.voiceId == settings.elevenLabsVoiceId }?.name ?: ElevenLabsVoice.entries.firstOrNull { it.voiceId == settings.elevenLabsVoiceId }?.displayName ?: "Female"}"
+                    usingGeminiVoice -> activeGeminiVoice?.title ?: settings.geminiVoiceName
+                    else -> availableVoices.firstOrNull { it.name == settings.selectedVoiceName }?.displayLabel
+                        ?: (activePreset?.title ?: "Google Online Female (${settings.languageMode.label})")
+                }
+                val activeVoiceModelLabel = when {
+                    usingElevenLabs -> "ElevenLabs • ${settings.elevenLabsModel}"
+                    usingGeminiVoice -> activeGeminiModelObj?.title ?: settings.geminiVoiceModel
+                    else -> "Google Online Female (${availableVoices.size} voices)"
                 }
                 val activeElevenLabel = elevenRemoteVoices
                     .firstOrNull { it.voiceId == settings.elevenLabsVoiceId }
@@ -249,17 +264,27 @@ fun VoiceAndLanguageSubScreen(
             }
 
             item {
-                Button(
-                    onClick = onPreviewVoice,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("preview_voice_btn")
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Test Clear Female Voice")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onPreviewVoice,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("preview_voice_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Test Clear Female Voice")
+                    }
+                    if (activeVoiceStatus.isNotBlank()) {
+                        Text(
+                            text = activeVoiceStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
                 }
             }
 
@@ -467,7 +492,59 @@ fun VoiceAndLanguageSubScreen(
                 ) {
                     item {
                         Text(
-                            text = "FEMALE VOICE STYLES",
+                            text = "GEMINI STUDIO FEMALE VOICES (ONLINE)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    items(GeminiFemaleVoice.entries.filter { it != GeminiFemaleVoice.OFF }, key = { "gemini_${it.name}" }) { gv ->
+                        val isSelected = settings.geminiVoiceName.equals(gv.voiceId, ignoreCase = true) &&
+                            settings.geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSetElevenLabsVoice("")
+                                    if (settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) {
+                                        onSetGeminiVoiceModel(GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId)
+                                    }
+                                    onSetGeminiVoice(gv.voiceId)
+                                    onPreviewGeminiVoice(gv.voiceId)
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    onSetElevenLabsVoice("")
+                                    if (settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) {
+                                        onSetGeminiVoiceModel(GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId)
+                                    }
+                                    onSetGeminiVoice(gv.voiceId)
+                                    onPreviewGeminiVoice(gv.voiceId)
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(gv.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    gv.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onPreviewGeminiVoice(gv.voiceId) }) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Preview ${gv.title}")
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = "FEMALE VOICE TONE & SPEED",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
@@ -506,7 +583,7 @@ fun VoiceAndLanguageSubScreen(
                     item {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                         Text(
-                            text = "INSTALLED DEVICE VOICES (${availableVoices.size})",
+                            text = "GOOGLE ONLINE FEMALE VOICES (${availableVoices.size})",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
@@ -514,10 +591,16 @@ fun VoiceAndLanguageSubScreen(
                     }
 
                     item {
+                        val isGoogleAutoSelected = (settings.geminiVoiceName.isBlank() ||
+                            settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) &&
+                            settings.selectedVoiceName.isBlank()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    onSetElevenLabsVoice("")
+                                    onSetGeminiVoice("")
+                                    onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
                                         settings.ttsPitch,
                                         settings.ttsRate,
@@ -532,8 +615,11 @@ fun VoiceAndLanguageSubScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = settings.selectedVoiceName.isBlank(),
+                                selected = isGoogleAutoSelected,
                                 onClick = {
+                                    onSetElevenLabsVoice("")
+                                    onSetGeminiVoice("")
+                                    onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
                                         settings.ttsPitch,
                                         settings.ttsRate,
@@ -546,9 +632,9 @@ fun VoiceAndLanguageSubScreen(
                                 }
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto Best Female Voice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                Text("Auto Best Google Online Female", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Automatically picks clearest Bengali/English female engine",
+                                    "Automatically picks online Bengali/English Google neural female voice",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -557,10 +643,16 @@ fun VoiceAndLanguageSubScreen(
                     }
 
                     items(femaleVoices + otherVoices, key = { it.name }) { voice ->
+                        val isThisGoogleSelected = (settings.geminiVoiceName.isBlank() ||
+                            settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) &&
+                            settings.selectedVoiceName == voice.name
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    onSetElevenLabsVoice("")
+                                    onSetGeminiVoice("")
+                                    onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
                                         settings.ttsPitch,
                                         settings.ttsRate,
@@ -575,8 +667,11 @@ fun VoiceAndLanguageSubScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = settings.selectedVoiceName == voice.name,
+                                selected = isThisGoogleSelected,
                                 onClick = {
+                                    onSetElevenLabsVoice("")
+                                    onSetGeminiVoice("")
+                                    onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
                                         settings.ttsPitch,
                                         settings.ttsRate,
@@ -639,7 +734,7 @@ fun VoiceAndLanguageSubScreen(
         )
     }
 
-    // Voice Model Selector (Device Female TTS vs ElevenLabs AI Models)
+    // Voice Model Selector (Gemini TTS Models + Google Online Female + ElevenLabs Models)
     if (showVoiceModelDialog) {
         val usingElevenLabs = settings.elevenLabsApiKey.isNotBlank() && settings.elevenLabsVoiceId.isNotBlank()
         AlertDialog(
@@ -667,36 +762,73 @@ fun VoiceAndLanguageSubScreen(
             },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 350.dp),
+                    modifier = Modifier.heightIn(max = 390.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     item {
+                        Text(
+                            text = "GEMINI & GOOGLE NATURAL FEMALE MODELS",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    items(GeminiVoiceModel.entries, key = { it.modelId }) { vm ->
+                        val isSelected = !usingElevenLabs && settings.geminiVoiceModel == vm.modelId
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     onSetElevenLabsVoice("")
+                                    onSetGeminiVoiceModel(vm.modelId)
+                                    if (vm != GeminiVoiceModel.GOOGLE_ONLINE && settings.geminiVoiceName.isBlank()) {
+                                        onSetGeminiVoice(GeminiFemaleVoice.ZEPHYR.voiceId)
+                                    }
                                     showVoiceModelDialog = false
                                 }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = !usingElevenLabs,
+                                selected = isSelected,
                                 onClick = {
                                     onSetElevenLabsVoice("")
+                                    onSetGeminiVoiceModel(vm.modelId)
+                                    if (vm != GeminiVoiceModel.GOOGLE_ONLINE && settings.geminiVoiceName.isBlank()) {
+                                        onSetGeminiVoice(GeminiFemaleVoice.ZEPHYR.voiceId)
+                                    }
                                     showVoiceModelDialog = false
                                 }
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Device Neural Female Voice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(vm.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                    if (vm == GeminiVoiceModel.GEMINI_3_1_FLASH_TTS) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                "Best",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    "Offline & instant Bengali/English female voice (No API key needed)",
+                                    vm.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
+                    }
+
+                    item {
                         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                         Text(
                             text = "ELEVENLABS VOICE MODELS",
