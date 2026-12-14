@@ -7,17 +7,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -53,12 +52,15 @@ import kotlin.random.Random
 @Composable
 fun VoiceOrbScreen(
     settings: HumuSettings,
+    isLiveCallActive: Boolean,
+    isMicMuted: Boolean,
     isListening: Boolean,
     isSpeaking: Boolean,
     partialTranscript: String,
     latestReply: String,
     rmsLevel: Float,
     aiTurnState: AiTurnState,
+    voiceError: String?,
     onTapOrb: () -> Unit,
     onMuteToggle: () -> Unit,
     onEndSession: () -> Unit,
@@ -69,6 +71,7 @@ fun VoiceOrbScreen(
 
     val useBn = settings.languageMode != LanguageMode.ENGLISH
     val orbState = when {
+        isMicMuted -> OrbVisualState.IDLE
         isListening -> OrbVisualState.LISTENING
         aiTurnState is AiTurnState.Thinking -> OrbVisualState.THINKING
         isSpeaking -> OrbVisualState.SPEAKING
@@ -97,7 +100,6 @@ fun VoiceOrbScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle starfield backdrop
         Canvas(modifier = Modifier.fillMaxSize()) {
             stars.forEachIndexed { idx, (fx, fy, rad) ->
                 val alpha = if (idx % 4 == 0) 0.55f else 0.26f
@@ -117,19 +119,38 @@ fun VoiceOrbScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Header (HUMU + active mic indicator + minimize chevron)
+            // Top Header (HUMU + Live Call Pill + Mic status + Minimize)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "HUMU",
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.sp
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "HUMU",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 2.sp
+                    )
+                    if (isLiveCallActive) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isMicMuted) Color(0xFF2B2444) else Color(0xFF0E3E37)
+                        ) {
+                            Text(
+                                text = if (isMicMuted) {
+                                    if (useBn) "মিউট • আবার বলুন" else "Muted"
+                                } else {
+                                    if (useBn) "সরাসরি কথা চলছে" else "Live Hands-Free"
+                                },
+                                color = if (isMicMuted) Color(0xFFFFC15A) else Color(0xFF47F5B8),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -137,7 +158,7 @@ fun VoiceOrbScreen(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = if (isListening) OrbEmeraldActive else Color(0xFF202247),
+                        color = if (!isMicMuted && (isListening || isLiveCallActive)) OrbEmeraldActive else Color(0xFF202247),
                         modifier = Modifier.size(38.dp)
                     ) {
                         IconButton(
@@ -145,8 +166,8 @@ fun VoiceOrbScreen(
                             modifier = Modifier.testTag("orb_top_mic_btn")
                         ) {
                             Icon(
-                                imageVector = if (isListening) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                contentDescription = "Toggle Mic",
+                                imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                contentDescription = if (isMicMuted) "Unmute Mic" else "Mute Mic",
                                 tint = Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -183,9 +204,11 @@ fun VoiceOrbScreen(
                 )
 
                 val headline = when {
+                    isMicMuted -> if (useBn) "মাইক মিউট আছে" else "Mic is muted"
                     isListening -> if (useBn) "HUMU শুনছে..." else "HUMU is listening..."
                     aiTurnState is AiTurnState.Thinking -> if (useBn) "HUMU ভাবছে..." else "HUMU is thinking..."
                     isSpeaking -> if (useBn) "HUMU বলছে..." else "HUMU is speaking..."
+                    isLiveCallActive -> if (useBn) "বলুন বস, শুনছি..." else "Ready, go ahead..."
                     else -> if (useBn) "কথা বলতে ট্যাপ করুন" else "Tap the orb to talk"
                 }
 
@@ -199,20 +222,30 @@ fun VoiceOrbScreen(
                 )
 
                 val subText = when {
+                    !voiceError.isNullOrBlank() -> voiceError
+                    isMicMuted -> if (useBn) "কথা বলতে অরব বা মাইকে ট্যাপ করুন।" else "Tap the orb or mic to unmute."
                     isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                    isSpeaking || aiTurnState is AiTurnState.Idle -> latestReply.ifBlank {
-                        if (useBn) "বস ${settings.bossName}, থামাতে বা নতুন করে বলতে অরবে ট্যাপ করুন।"
-                        else "Tap the planet to interrupt or speak."
+                    isSpeaking -> latestReply.ifBlank {
+                        if (useBn) "থামাতে অরবে ট্যাপ করুন — কথা শেষেই আবার শুনবে।"
+                        else "Tap planet to interrupt — auto-listens when done."
                     }
-                    else -> if (useBn) "বস, একটু অপেক্ষা করুন..." else "Thinking fast for you, Boss..."
+                    aiTurnState is AiTurnState.Thinking -> if (useBn) "দ্রুত উত্তর তৈরি করছি বস..." else "Responding fast for you, Boss..."
+                    isLiveCallActive -> latestReply.ifBlank {
+                        if (useBn) "বস ${settings.bossName}, সরাসরি বলুন—আর ট্যাপ করা লাগবে না।"
+                        else "Just speak naturally—no need to tap again until you press End."
+                    }
+                    else -> latestReply.ifBlank {
+                        if (useBn) "বস ${settings.bossName}, শুরু করতে অরবে ট্যাপ করুন।"
+                        else "Tap the planet to start talking."
+                    }
                 }
 
                 Text(
                     text = subText,
-                    color = Color(0xFFB5B8D8),
+                    color = if (!voiceError.isNullOrBlank()) Color(0xFFFFB56B) else Color(0xFFB5B8D8),
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
-                    maxLines = 3,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
@@ -227,9 +260,9 @@ fun VoiceOrbScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OrbBottomControlButton(
-                    icon = if (isListening) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                    label = if (isListening) "Listening" else "Mute",
-                    containerColor = Color(0xFF1D1E44),
+                    icon = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    label = if (isMicMuted) "Unmute" else "Mute",
+                    containerColor = if (isMicMuted) Color(0xFF3E2B5C) else Color(0xFF1D1E44),
                     sizeDp = 64,
                     tag = "orb_mute_button",
                     onClick = onMuteToggle

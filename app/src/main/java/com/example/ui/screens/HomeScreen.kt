@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WifiOff
@@ -76,7 +77,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.accessibility.HumuAccessibilityBridge
-import com.example.data.db.ChatMessageEntity
 import com.example.data.prefs.HumuSettings
 import com.example.data.prefs.LanguageMode
 import com.example.data.prefs.ThemeMode
@@ -89,17 +89,19 @@ import com.example.ui.viewmodel.AiTurnState
 @Composable
 fun HomeScreen(
     settings: HumuSettings,
-    latestAssistantMessage: ChatMessageEntity?,
+    isLiveCallActive: Boolean,
     isListening: Boolean,
     isSpeaking: Boolean,
+    activeSpokenText: String,
     partialTranscript: String,
     rmsLevel: Float,
     aiTurnState: AiTurnState,
     voiceError: String?,
     isAccessibilityConnected: Boolean,
+    hasPhonePermissions: Boolean,
     isOnline: Boolean,
-    bossGreeting: String,
     onTapOrb: () -> Unit,
+    onRequestPhonePermissions: () -> Unit,
     onSendCommand: (String) -> Unit,
     onBossCheckIn: (String) -> Unit,
     onToggleTheme: () -> Unit,
@@ -261,7 +263,8 @@ fun HomeScreen(
                 isListening -> if (useBn) "শুনছি বস..." else "Listening..."
                 aiTurnState is AiTurnState.Thinking -> if (useBn) "ভাবছি..." else "Thinking..."
                 isSpeaking -> if (useBn) "হুমু বলছে..." else "HUMU Speaking"
-                else -> if (useBn) "Tap to Talk" else "Tap to Talk"
+                isLiveCallActive -> if (useBn) "সরাসরি কথা চলছে..." else "Live Call Active"
+                else -> "Tap to Talk"
             }
 
             Text(
@@ -278,24 +281,31 @@ fun HomeScreen(
                 rmsLevel = rmsLevel
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            val displaySpeech = when {
+            val liveSpeechText = when {
                 isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                else -> latestAssistantMessage?.text ?: bossGreeting
+                isSpeaking && activeSpokenText.isNotBlank() -> activeSpokenText
+                else -> ""
             }
 
-            Text(
-                text = displaySpeech,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f),
-                textAlign = TextAlign.Center,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-            )
+            AnimatedVisibility(
+                visible = liveSpeechText.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Text(
+                    text = liveSpeechText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.90f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 6.dp)
+                )
+            }
 
             if (!voiceError.isNullOrBlank() || aiTurnState is AiTurnState.Error) {
                 val err = voiceError ?: (aiTurnState as? AiTurnState.Error)?.message.orEmpty()
@@ -499,14 +509,38 @@ fun HomeScreen(
                 )
             }
 
-            // Compact Accessibility / Offline Status Row
-            if (!isAccessibilityConnected || !isOnline) {
+            // Compact Accessibility / Phone Permissions / Offline / Live Call Status Row
+            if (isLiveCallActive || !isAccessibilityConnected || !hasPhonePermissions || !isOnline) {
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (isLiveCallActive) {
+                        AssistChip(
+                            onClick = onTapOrb,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(if (useBn) "লাইভ কল চলছে • অরব খুলুন" else "Live Call Active • Open Orb")
+                            },
+                            modifier = Modifier.testTag("home_live_call_chip")
+                        )
+                    }
+                    if (!hasPhonePermissions) {
+                        AssistChip(
+                            onClick = onRequestPhonePermissions,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(if (useBn) "মাইক ও কনট্যাক্ট অ্যাক্সেস দিন" else "Grant Phone Access")
+                            },
+                            modifier = Modifier.testTag("phone_permissions_chip")
+                        )
+                    }
                     if (!isAccessibilityConnected) {
                         AssistChip(
                             onClick = { HumuAccessibilityBridge.openAccessibilitySettings(context) },

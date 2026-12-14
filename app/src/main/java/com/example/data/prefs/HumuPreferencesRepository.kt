@@ -64,7 +64,7 @@ enum class ElevenLabsVoice(val voiceId: String, val displayName: String) {
     SARAH("EXAVITQu4vr4xnSDxMaL", "Sarah • Soft Expressive Female"),
     ARIA("9BWtsMINqrJLrRacOk9x", "Aria • Clear Bright Female"),
     CHARLOTTE("XB0fDUnXU5powFXDhCwa", "Charlotte • Smooth Natural Female"),
-    BELLA("EXAVITQu4vr4xnSDxMaL", "Bella • Gentle Caring Female"),
+    BELLA("pFZP5JQG7iQjIQuC4Bku", "Lily • Gentle Caring Female"),
     EMILY("LcfcDJNUP1GQjkzn1xUU", "Emily • Sweet Young Female"),
     ELLI("MF3mGyEYCl7XYWbV9V6O", "Elli • Energetic Expressive Female")
 }
@@ -83,9 +83,9 @@ data class HumuSettings(
     val elevenLabsApiKey: String = "",
     val elevenLabsVoiceId: String = "",
     val elevenLabsModel: String = ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL,
-    val ttsPitch: Float = 1.14f,
-    val ttsRate: Float = 1.08f,
-    val voiceVolume: Float = 0.85f,
+    val ttsPitch: Float = 1.16f,
+    val ttsRate: Float = 1.10f,
+    val voiceVolume: Float = 0.90f,
     val selectedVoiceName: String = "",
     val autoSpeakReplies: Boolean = true,
     val autoListenOnOpen: Boolean = false,

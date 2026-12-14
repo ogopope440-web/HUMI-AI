@@ -2,16 +2,21 @@ package com.example.device
 
 import android.Manifest
 import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
@@ -26,6 +31,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class InstalledAppInfo(
     val appName: String,
@@ -190,17 +198,36 @@ class DeviceController(private val context: Context) {
     fun toggleFlashlight(turnOn: Boolean? = null): DeviceActionResult {
         val manager = cameraManager ?: return DeviceActionResult(false, "Flashlight hardware pawa jay ni.")
         return try {
-            val targetId = manager.cameraIdList.firstOrNull { id ->
+            val flashIds = manager.cameraIdList.filter { id ->
                 val chars = manager.getCameraCharacteristics(id)
                 chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return DeviceActionResult(false, "Camera flash available na.")
+            }.sortedByDescending { id ->
+                val facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+                facing == CameraCharacteristics.LENS_FACING_BACK
+            }
+            if (flashIds.isEmpty()) {
+                return DeviceActionResult(false, "Camera flash available na.")
+            }
 
             val nextState = turnOn ?: !_isTorchOn.value
-            manager.setTorchMode(targetId, nextState)
+            var switched = false
+            for (id in flashIds) {
+                val ok = runCatching {
+                    manager.setTorchMode(id, nextState)
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    switched = true
+                    break
+                }
+            }
+            if (!switched) {
+                return DeviceActionResult(false, "Flashlight control kora jay ni (camera onno app e use hochhe).")
+            }
             _isTorchOn.value = nextState
             DeviceActionResult(
                 true,
-                if (nextState) "Flashlight on kore diyechi." else "Flashlight off kore diyechi."
+                if (nextState) "Flashlight jwaliye diyechi, Boss." else "Flashlight bondho kore diyechi, Boss."
             )
         } catch (e: Exception) {
             Log.e(TAG, "Torch error", e)
@@ -277,8 +304,14 @@ class DeviceController(private val context: Context) {
 
     fun playSong(query: String, preferredApp: String = ""): DeviceActionResult {
         val cleanQuery = query.trim()
+        val pref = preferredApp.trim().lowercase()
+        val wantsYoutubeApp = pref == "youtube" || (pref.contains("youtube") && !pref.contains("music"))
+
+        if (wantsYoutubeApp) {
+            return openYouTubeSong(cleanQuery)
+        }
+
         if (cleanQuery.isBlank()) {
-            // Try toggling media or launching Spotify/YT Music
             dispatchMediaControl("play")
             val musicPkg = listOf("com.spotify.music", "com.google.android.apps.youtube.music", "com.google.android.youtube")
                 .firstOrNull { isPackageInstalled(it) }
@@ -288,71 +321,127 @@ class DeviceController(private val context: Context) {
             return DeviceActionResult(true, "Gaan play kore diyechi, Boss.")
         }
 
-        // Try direct Android Media Play From Search (works with Spotify, YT Music, etc.)
+        val wantsYtMusic = pref.contains("yt music") || pref.contains("youtube music") || pref == "music"
         val mediaSearchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             putExtra(SearchManager.QUERY, cleanQuery)
-            if (preferredApp.contains("spotify", ignoreCase = true) && isPackageInstalled("com.spotify.music")) {
+            if (pref.contains("spotify") && isPackageInstalled("com.spotify.music")) {
                 setPackage("com.spotify.music")
-            } else if (preferredApp.contains("music", ignoreCase = true) && isPackageInstalled("com.google.android.apps.youtube.music")) {
+            } else if (wantsYtMusic && isPackageInstalled("com.google.android.apps.youtube.music")) {
                 setPackage("com.google.android.apps.youtube.music")
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val canHandleMedia = mediaSearchIntent.resolveActivity(packageManager) != null
-        if (canHandleMedia) {
+        if (mediaSearchIntent.resolveActivity(packageManager) != null) {
             return runCatching {
                 context.startActivity(mediaSearchIntent)
                 DeviceActionResult(true, "'$cleanQuery' gaan play korchi, Boss.")
             }.getOrElse {
-                openYoutubeSongSearch(cleanQuery)
+                openYouTubeSong(cleanQuery)
             }
         }
-        return openYoutubeSongSearch(cleanQuery)
+        return openYouTubeSong(cleanQuery)
     }
 
-    private fun openYoutubeSongSearch(query: String): DeviceActionResult {
-        return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+    private fun openYouTubeSong(query: String): DeviceActionResult {
+        if (query.isBlank()) {
+            return if (isPackageInstalled("com.google.android.youtube")) {
+                launchPackage("com.google.android.youtube", "YouTube")
+            } else {
+                openWebsite("https://www.youtube.com")
+            }
+        }
+
+        if (isPackageInstalled("com.google.android.youtube")) {
+            val ytSearch = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage("com.google.android.youtube")
+                putExtra(SearchManager.QUERY, query)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            if (ytSearch.resolveActivity(packageManager) != null) {
+                val started = runCatching {
+                    context.startActivity(ytSearch)
+                    true
+                }.getOrDefault(false)
+                if (started) {
+                    return DeviceActionResult(true, "YouTube e '$query' gaan chalacchi, Boss.")
+                }
+            }
+        }
+
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+                if (isPackageInstalled("com.google.android.youtube")) {
+                    setPackage("com.google.android.youtube")
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
             DeviceActionResult(true, "YouTube e '$query' gaan khule diyechi, Boss.")
         } catch (e: Exception) {
-            DeviceActionResult(false, "Gaan play kora jay ni.")
+            DeviceActionResult(false, "YouTube e gaan play kora jay ni.")
         }
     }
 
     fun openSettingsPanel(panel: String): DeviceActionResult {
-        return try {
-            val intent = when (panel.lowercase()) {
-                "wifi", "internet" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                    } else {
-                        Intent(Settings.ACTION_WIFI_SETTINGS)
-                    }
+        val key = panel.trim().lowercase()
+        val intentsToTry = mutableListOf<Intent>()
+        when (key) {
+            "wifi" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    intentsToTry += Intent(Settings.Panel.ACTION_WIFI)
+                    intentsToTry += Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                 }
-                "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                "volume", "sound" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        Intent(Settings.Panel.ACTION_VOLUME)
-                    } else {
-                        Intent(Settings.ACTION_SOUND_SETTINGS)
-                    }
+                intentsToTry += Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            "data", "mobile_data", "internet", "net" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    intentsToTry += Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                 }
-                "display", "brightness" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
-                "battery" -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
-                "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                else -> Intent(Settings.ACTION_SETTINGS)
-            }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-
-            context.startActivity(intent)
-            DeviceActionResult(true, "${panel.replaceFirstChar { it.uppercase() }} settings khule diyechi.")
-        } catch (e: Exception) {
-            DeviceActionResult(false, "Settings panel open kora jay ni.")
+                intentsToTry += Intent(Settings.ACTION_DATA_ROAMING_SETTINGS)
+                intentsToTry += Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            }
+            "hotspot", "tether" -> {
+                intentsToTry += Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings")
+                intentsToTry += Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            }
+            "bluetooth" -> intentsToTry += Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            "nfc" -> intentsToTry += Intent(Settings.ACTION_NFC_SETTINGS)
+            "airplane" -> intentsToTry += Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            "volume", "sound" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    intentsToTry += Intent(Settings.Panel.ACTION_VOLUME)
+                }
+                intentsToTry += Intent(Settings.ACTION_SOUND_SETTINGS)
+            }
+            "display", "brightness" -> intentsToTry += Intent(Settings.ACTION_DISPLAY_SETTINGS)
+            "battery" -> intentsToTry += Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+            "location", "gps" -> intentsToTry += Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            "accessibility" -> intentsToTry += Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            else -> intentsToTry += Intent(Settings.ACTION_SETTINGS)
         }
+        intentsToTry += Intent(Settings.ACTION_SETTINGS)
+
+        for (candidate in intentsToTry) {
+            val started = runCatching {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(candidate)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                val friendly = when (key) {
+                    "wifi" -> "Wi-Fi control panel"
+                    "data", "mobile_data", "internet", "net" -> "Mobile Data & Internet panel"
+                    "hotspot", "tether" -> "Hotspot settings"
+                    "bluetooth" -> "Bluetooth settings"
+                    "location", "gps" -> "Location / GPS settings"
+                    else -> "${key.replaceFirstChar { it.uppercase() }} settings"
+                }
+                return DeviceActionResult(true, "$friendly khule diyechi, Boss.")
+            }
+        }
+        return DeviceActionResult(false, "Settings panel open kora jay ni.")
     }
 
     fun sendMessage(recipient: String, message: String, viaWhatsApp: Boolean = false): DeviceActionResult {
@@ -412,19 +501,233 @@ class DeviceController(private val context: Context) {
         }
     }
 
-    fun setAlarm(hour: Int, minute: Int, label: String): DeviceActionResult {
+    fun setAlarm(hour: Int, minute: Int, label: String, dayOffset: Int = 0): DeviceActionResult {
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMin = minute.coerceIn(0, 59)
+        val cleanLabel = label.trim().ifBlank { "HUMU Task" }
+
         return try {
+            val targetCal = com.example.checkin.CheckInScheduler.nowInBangladesh().apply {
+                if (dayOffset > 0) add(java.util.Calendar.DAY_OF_YEAR, dayOffset)
+                set(java.util.Calendar.HOUR_OF_DAY, safeHour)
+                set(java.util.Calendar.MINUTE, safeMin)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            com.example.checkin.CheckInScheduler.scheduleTaskReminder(
+                context = context,
+                taskLabel = cleanLabel,
+                triggerAtMillis = targetCal.timeInMillis
+            )
+
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
-                putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-                if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                putExtra(AlarmClock.EXTRA_HOUR, safeHour)
+                putExtra(AlarmClock.EXTRA_MINUTES, safeMin)
+                putExtra(AlarmClock.EXTRA_MESSAGE, cleanLabel)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            DeviceActionResult(true, String.format("%02d:%02d er alarm set korar screen open korechi.", hour, minute))
+
+            val dayWord = when (dayOffset) {
+                0 -> "আজ"
+                1 -> "কাল"
+                2 -> "পরশু"
+                else -> "$dayOffset দিন পর"
+            }
+            val periodBn = when (safeHour) {
+                in 4..5 -> "ভোর"
+                in 6..11 -> "সকাল"
+                in 12..15 -> "দুপুর"
+                in 16..17 -> "বিকেল"
+                in 18..19 -> "সন্ধ্যা"
+                else -> "রাত"
+            }
+            val displayHour = when {
+                safeHour == 0 -> 12
+                safeHour > 12 -> safeHour - 12
+                else -> safeHour
+            }
+            val formatted = String.format(Locale.ENGLISH, "%d:%02d", displayHour, safeMin)
+            DeviceActionResult(
+                true,
+                "$dayWord $periodBn $formatted-টার সময় '$cleanLabel'-এর অ্যালার্ম ও রিমাইন্ডার সেট করে দিচ্ছি, বস।"
+            )
         } catch (e: Exception) {
             DeviceActionResult(false, "Alarm set kora jay ni.")
         }
+    }
+
+    fun setTimer(seconds: Int, label: String = "HUMU Timer"): DeviceActionResult {
+        val safeSec = seconds.coerceIn(5, 86_400)
+        return try {
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, safeSec)
+                putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "HUMU Timer" })
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            val mins = safeSec / 60
+            val rem = safeSec % 60
+            val durLabel = if (mins > 0 && rem == 0) "$mins minute" else if (mins > 0) "$mins min $rem sec" else "$safeSec sec"
+            DeviceActionResult(true, "$durLabel er timer start korar screen khulechi, Boss.")
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Timer set kora jay ni.")
+        }
+    }
+
+    fun openMaps(query: String, navigate: Boolean = false): DeviceActionResult {
+        val clean = query.trim()
+        if (clean.isBlank()) return launchAppByPackageOrFallback("com.google.android.apps.maps", "Google Maps")
+
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val hasMapsApp = isPackageInstalled("com.google.android.apps.maps")
+        val candidates = if (navigate) {
+            listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).apply {
+                    if (hasMapsApp) setPackage("com.google.android.apps.maps")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded"))
+            )
+        } else {
+            listOf(
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).apply {
+                    if (hasMapsApp) setPackage("com.google.android.apps.maps")
+                },
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$encoded"))
+            )
+        }
+
+        for (intent in candidates) {
+            val started = runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return if (navigate) {
+                    DeviceActionResult(true, "Google Maps e '$clean' er navigation connect kore diyechi, Boss.")
+                } else {
+                    DeviceActionResult(true, "Google Maps e '$clean' dekhaacchi, Boss.")
+                }
+            }
+        }
+        return DeviceActionResult(false, "Maps open kora jay ni.")
+    }
+
+    private fun launchAppByPackageOrFallback(pkg: String, name: String): DeviceActionResult {
+        return if (isPackageInstalled(pkg)) launchPackage(pkg, name)
+        else DeviceActionResult(false, "$name app khuje pai ni.")
+    }
+
+    fun sendEmail(recipient: String, subject: String, body: String): DeviceActionResult {
+        return try {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${recipient.trim()}")).apply {
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            DeviceActionResult(true, "Email compose screen ready kore diyechi, Boss.")
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Email app open kora jay ni.")
+        }
+    }
+
+    fun addCalendarEvent(title: String, location: String = ""): DeviceActionResult {
+        return try {
+            val intent = Intent(Intent.ACTION_INSERT).apply {
+                data = CalendarContract.Events.CONTENT_URI
+                putExtra(CalendarContract.Events.TITLE, title.ifBlank { "HUMU Reminder" })
+                if (location.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            DeviceActionResult(true, "'${title.ifBlank { "Event" }}' calendar e add korar screen khulechi.")
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Calendar open kora jay ni.")
+        }
+    }
+
+    fun copyToClipboard(text: String): DeviceActionResult {
+        val clean = text.trim()
+        if (clean.isEmpty()) return DeviceActionResult(false, "Copy korar moto kono text nei.")
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("HUMU AI", clean))
+            DeviceActionResult(true, "'$clean' clipboard e copy kore rekhechi.")
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Clipboard e copy kora jay ni.")
+        }
+    }
+
+    fun readClipboard(): DeviceActionResult {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (clipText.isNotBlank()) {
+                DeviceActionResult(true, "Clipboard e lekha ache: $clipText")
+            } else {
+                DeviceActionResult(false, "Clipboard ekhon khali ache, Boss.")
+            }
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Clipboard pora jay ni.")
+        }
+    }
+
+    fun getBatteryStatus(useBn: Boolean): DeviceActionResult {
+        return try {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val level = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val statusIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val status = statusIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            val pct = if (level in 0..100) level else {
+                val raw = statusIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = statusIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                if (raw >= 0 && scale > 0) (raw * 100) / scale else -1
+            }
+            if (pct < 0) return DeviceActionResult(false, "Battery status jana jacche na.")
+            val msg = if (useBn) {
+                if (isCharging) "বস, ফোনে এখন $pct% চার্জ আছে এবং চার্জ হচ্ছে।"
+                else "বস, ফোনে এখন $pct% চার্জ আছে।"
+            } else {
+                if (isCharging) "Battery is at $pct% and currently charging, Boss."
+                else "Battery is currently at $pct%, Boss."
+            }
+            DeviceActionResult(true, msg)
+        } catch (e: Exception) {
+            DeviceActionResult(false, "Battery check kora jay ni.")
+        }
+    }
+
+    fun getTimeDateStatus(useBn: Boolean): DeviceActionResult {
+        val bdCal = com.example.checkin.CheckInScheduler.nowInBangladesh()
+        val timeFmt = SimpleDateFormat("hh:mm a", Locale.ENGLISH).apply {
+            timeZone = com.example.checkin.CheckInScheduler.bdTimeZone
+        }
+        val dateFmt = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).apply {
+            timeZone = com.example.checkin.CheckInScheduler.bdTimeZone
+        }
+        val timeStr = timeFmt.format(bdCal.time)
+        val dateStr = dateFmt.format(bdCal.time)
+        val hour = bdCal.get(java.util.Calendar.HOUR_OF_DAY)
+        val careHintBn = when (hour) {
+            in 4..6 -> "ফজরের নামাজের সময়—দিনটা ভালো কাটুক!"
+            in 7..10 -> "সকালের নাস্তা করেছেন তো?"
+            in 13..14 -> "যোহর ও দুপুরের খাবারের সময় হয়েছে।"
+            in 17..18 -> "মাগরিবের নামাজের সময় হয়ে যাচ্ছে।"
+            in 20..21 -> "এশার নামাজ আর রাতের খাবারের সময়!"
+            in 22..23, in 0..3 -> "অনেক রাত হয়েছে, বিশ্রাম নেওয়া দরকার!"
+            else -> "কাজের ফাঁকে একটু পানি খেয়ে নিন।"
+        }
+        val msg = if (useBn) {
+            "বাংলাদেশে এখন সময় $timeStr এবং আজ $dateStr, বস। $careHintBn"
+        } else {
+            "It's $timeStr (Bangladesh time) on $dateStr, Boss."
+        }
+        return DeviceActionResult(true, msg)
     }
 
     fun openWebsite(rawUrl: String): DeviceActionResult {

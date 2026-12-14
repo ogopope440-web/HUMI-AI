@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.data.prefs.BrainEngine
 import com.example.data.prefs.ElevenLabsVoice
@@ -74,6 +76,8 @@ fun ConnectionsSubScreen(
     groqModels: List<ApiModelOption>,
     elevenLabsModels: List<ApiModelOption>,
     isRefreshingModels: Boolean,
+    testingProvider: String?,
+    providerTestResults: Map<String, ApiKeyTestResult>,
     keyTestStatus: String?,
     onBack: () -> Unit,
     onSetBrainEngine: (BrainEngine) -> Unit,
@@ -84,6 +88,7 @@ fun ConnectionsSubScreen(
     onRefreshGroqModels: (String) -> Unit,
     onRefreshElevenLabsCatalog: (String) -> Unit,
     onTestApiKey: (BrainEngine, String, String) -> Unit,
+    onTestElevenLabsKey: (String) -> Unit,
     onClearKeyStatus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -166,14 +171,14 @@ fun ConnectionsSubScreen(
                 }
             }
 
-            // Gemini Key + Model Updater Card
+            // Gemini Key + Test + Model Updater Card
             item {
                 val hasCustomGemini = settings.customGeminiApiKey.isNotBlank()
                 ApiConnectionCard(
                     title = "Brain - Gemini key (optional)",
                     isReady = true,
                     statusText = if (hasCustomGemini) "Custom key ready" else "Built-in Gemini ready",
-                    description = "HUMU AI has a built-in Gemini brain. Add your own key and tap Update Models anytime to sync Google's newest Gemini models.",
+                    description = "HUMU AI has a built-in Gemini brain. Add your own key or tap Test anytime to verify live connection and sync latest Gemini models.",
                     inputValue = geminiKey,
                     onInputChange = { geminiKey = it },
                     placeholder = "Paste your Gemini API key (AIza...)",
@@ -183,15 +188,17 @@ fun ConnectionsSubScreen(
                     onOpenModelPicker = { activePicker = ModelPickerTarget.GEMINI },
                     onRefreshModels = { onRefreshGeminiModels(geminiKey) },
                     isRefreshingModels = isRefreshingModels,
-                    saveButtonLabel = "Save & Update Gemini",
+                    isTesting = testingProvider == "GEMINI",
+                    testResult = providerTestResults["GEMINI"],
+                    saveButtonLabel = "Save & Update",
+                    testButtonLabel = if (geminiKey.isBlank()) "Test Cloud" else "Test Key",
                     saveTag = "save_gemini_key_btn",
+                    testTag = "test_gemini_key_btn",
                     inputTag = "gemini_api_key_input",
                     modelPickerTag = "gemini_model_picker_btn",
                     modelRefreshTag = "gemini_model_refresh_btn",
                     onSave = { onSaveCustomGemini(geminiKey, geminiModel) },
-                    onTest = if (geminiKey.isNotBlank()) {
-                        { onTestApiKey(BrainEngine.CUSTOM_GEMINI, geminiKey, geminiModel) }
-                    } else null,
+                    onTest = { onTestApiKey(BrainEngine.CUSTOM_GEMINI, geminiKey, geminiModel) },
                     linkLabel = "Get a key at Google AI Studio",
                     onLinkClick = {
                         runCatching {
@@ -201,14 +208,14 @@ fun ConnectionsSubScreen(
                 )
             }
 
-            // Groq Keys + Live Model Updater Card
+            // Groq Keys + Test + Live Model Updater Card
             item {
                 val groqCount = settings.groqApiKey.split(",").map { it.trim() }.count { it.isNotEmpty() }
                 ApiConnectionCard(
                     title = "Chat - Groq keys",
                     isReady = groqCount > 0,
                     statusText = if (groqCount > 0) "$groqCount key${if (groqCount > 1) "s" else ""} ready" else "Add a key",
-                    description = "Fast typed replies. Add several keys, separated by commas - they take turns if rate limited. Deprecated models auto-fallback.",
+                    description = "Fast typed & voice replies. Add several keys separated by commas — tap Test Keys to check every key and latency.",
                     inputValue = groqKeys,
                     onInputChange = { groqKeys = it },
                     placeholder = "Paste your Groq API key(s) (gsk_...)",
@@ -218,15 +225,17 @@ fun ConnectionsSubScreen(
                     onOpenModelPicker = { activePicker = ModelPickerTarget.GROQ },
                     onRefreshModels = { onRefreshGroqModels(groqKeys) },
                     isRefreshingModels = isRefreshingModels,
-                    saveButtonLabel = "Save & Update Groq",
+                    isTesting = testingProvider == "GROQ",
+                    testResult = providerTestResults["GROQ"],
+                    saveButtonLabel = "Save & Update",
+                    testButtonLabel = "Test Key",
                     saveTag = "save_groq_key_btn",
+                    testTag = "test_groq_key_btn",
                     inputTag = "groq_api_key_input",
                     modelPickerTag = "groq_model_picker_btn",
                     modelRefreshTag = "groq_model_refresh_btn",
                     onSave = { onSaveGroq(groqKeys, groqModel) },
-                    onTest = if (groqKeys.isNotBlank()) {
-                        { onTestApiKey(BrainEngine.GROQ_FAST, groqKeys, groqModel) }
-                    } else null,
+                    onTest = { onTestApiKey(BrainEngine.GROQ_FAST, groqKeys, groqModel) },
                     linkLabel = "Get a free key at Groq",
                     onLinkClick = {
                         runCatching {
@@ -236,14 +245,14 @@ fun ConnectionsSubScreen(
                 )
             }
 
-            // ElevenLabs Key + Live Model & Voice Updater Card
+            // ElevenLabs Key + Test + Live Model & Voice Updater Card
             item {
                 val hasEleven = settings.elevenLabsApiKey.isNotBlank()
                 ApiConnectionCard(
                     title = "Voice - ElevenLabs key (optional)",
                     isReady = hasEleven,
                     statusText = if (hasEleven) "Key ready" else "Add a key",
-                    description = "Lets HUMU AI speak with ElevenLabs voices & latest speech models. Pick voices in Settings -> Voice & language.",
+                    description = "Lets HUMU AI speak with ElevenLabs voices & latest speech models. Tap Test Key to verify your key and remaining character quota.",
                     inputValue = elevenKey,
                     onInputChange = { elevenKey = it },
                     placeholder = "Paste your ElevenLabs API key",
@@ -253,8 +262,12 @@ fun ConnectionsSubScreen(
                     onOpenModelPicker = { activePicker = ModelPickerTarget.ELEVENLABS },
                     onRefreshModels = { onRefreshElevenLabsCatalog(elevenKey) },
                     isRefreshingModels = isRefreshingModels,
-                    saveButtonLabel = "Save & Update ElevenLabs",
+                    isTesting = testingProvider == "ELEVENLABS",
+                    testResult = providerTestResults["ELEVENLABS"],
+                    saveButtonLabel = "Save & Update",
+                    testButtonLabel = "Test Key",
                     saveTag = "save_elevenlabs_key_btn",
+                    testTag = "test_elevenlabs_key_btn",
                     inputTag = "elevenlabs_api_key_input",
                     modelPickerTag = "elevenlabs_model_picker_btn",
                     modelRefreshTag = "elevenlabs_model_refresh_btn",
@@ -262,7 +275,7 @@ fun ConnectionsSubScreen(
                         val nextVoice = settings.elevenLabsVoiceId.ifBlank { ElevenLabsVoice.RACHEL.voiceId }
                         onSaveElevenLabs(elevenKey, if (elevenKey.isBlank()) "" else nextVoice, elevenModel)
                     },
-                    onTest = null,
+                    onTest = { onTestElevenLabsKey(elevenKey) },
                     linkLabel = "Get a key at ElevenLabs",
                     onLinkClick = {
                         runCatching {
@@ -349,13 +362,17 @@ private fun ApiConnectionCard(
     onOpenModelPicker: () -> Unit,
     onRefreshModels: () -> Unit,
     isRefreshingModels: Boolean,
+    isTesting: Boolean,
+    testResult: ApiKeyTestResult?,
     saveButtonLabel: String,
+    testButtonLabel: String,
     saveTag: String,
+    testTag: String,
     inputTag: String,
     modelPickerTag: String,
     modelRefreshTag: String,
     onSave: () -> Unit,
-    onTest: (() -> Unit)?,
+    onTest: () -> Unit,
     linkLabel: String,
     onLinkClick: () -> Unit
 ) {
@@ -467,13 +484,46 @@ private fun ApiConnectionCard(
                 ) {
                     Text(saveButtonLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (onTest != null) {
-                    OutlinedButton(
-                        onClick = onTest,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(48.dp)
+                OutlinedButton(
+                    onClick = onTest,
+                    enabled = !isTesting,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag(testTag)
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Testing...")
+                    } else {
+                        Text(testButtonLabel)
+                    }
+                }
+            }
+
+            if (testResult != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (testResult.success) Color(0xFF0E3E37) else Color(0xFF42222B),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Test")
+                        Icon(
+                            imageVector = if (testResult.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (testResult.success) Color(0xFF39E5B6) else Color(0xFFFF8080),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = testResult.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (testResult.success) Color(0xFF9DF7DE) else Color(0xFFFFC5C5)
+                        )
                     }
                 }
             }

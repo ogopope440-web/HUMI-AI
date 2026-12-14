@@ -35,8 +35,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "HumuBrain"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 18_000L
+private const val FALLBACK_TIMEOUT_MS = 28_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -52,28 +52,46 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded"
 )
 
+data class ApiKeyTestResult(
+    val provider: String,
+    val success: Boolean,
+    val message: String,
+    val latencyMs: Long = 0L
+)
+
 class HumuBrainRepository(private val context: Context) {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    private val humuSchema = Schema.obj(
+    private val stepSchema = Schema.obj(
         properties = mapOf(
-            "reply" to Schema.string(description = "Natural warm human-like female voice response in Bengali, Banglish, or English matching the user."),
-            "actionType" to Schema.string(description = "One of: none, open_app, open_website, scroll_down, scroll_up, scroll_left, scroll_right, tap_text, type_text, back, home, recents, notifications, quick_settings, screenshot, lock_screen, read_screen, torch_on, torch_off, volume_up, volume_down, volume_mute, volume_unmute, send_sms, send_whatsapp, dial, settings_panel, set_alarm, search_web, play_song, media_control"),
-            "actionTarget" to Schema.string(description = "App name, website domain/URL, song/artist name, contact/recipient name, button text, text to type, settings panel, or search query."),
-            "actionExtra" to Schema.string(description = "Message body text, 'submit' for type_text, alarm HH:mm, music app (spotify/youtube), or media action (play/pause/next/previous).")
+            "actionType" to Schema.string(description = "Action type"),
+            "actionTarget" to Schema.string(description = "Target argument"),
+            "actionExtra" to Schema.string(description = "Extra argument")
         ),
         optionalProperties = listOf("actionTarget", "actionExtra")
     )
 
-    private fun buildFirebaseConfig(level: ThinkingLevel) = generationConfig {
+    private val humuSchema = Schema.obj(
+        properties = mapOf(
+            "reply" to Schema.string(description = "Natural warm human-like female voice response in Bengali, Banglish, or English matching the user."),
+            "actionType" to Schema.string(description = "Primary action: none, open_app, open_website, scroll_down, scroll_up, scroll_left, scroll_right, tap_text, type_text, back, home, recents, notifications, quick_settings, screenshot, lock_screen, read_screen, torch_on, torch_off, volume_up, volume_down, volume_mute, volume_unmute, send_sms, send_whatsapp, send_email, dial, settings_panel, set_alarm, set_timer, add_calendar_event, open_maps, navigate_maps, copy_clipboard, read_clipboard, battery_status, time_date, search_web, play_song, media_control, remember_fact"),
+            "actionTarget" to Schema.string(description = "App name, URL, song/artist, recipient, button label, text to type, email subject/address, place, clipboard text, or memory fact."),
+            "actionExtra" to Schema.string(description = "Message/email body, 'submit' for type_text, alarm HH:mm, timer seconds, music app (youtube/spotify), or media action (play/pause/next/previous)."),
+            "steps" to Schema.array(stepSchema, description = "Optional list of up to 4 sequential actions for multi-step tasks."),
+            "memoryToSave" to Schema.string(description = "Optional personal fact/preference about Boss to remember long-term, or empty.")
+        ),
+        optionalProperties = listOf("actionTarget", "actionExtra", "steps", "memoryToSave")
+    )
+
+    private fun buildFirebaseConfig(level: ThinkingLevel, maxTokens: Int) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = humuSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = maxTokens
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -82,46 +100,70 @@ class HumuBrainRepository(private val context: Context) {
     private fun buildSystemPrompt(
         settings: HumuSettings,
         screenContext: String,
-        installedAppsSummary: String
+        installedAppsSummary: String,
+        memoriesSummary: String,
+        isVoiceTurn: Boolean
     ): String {
         val langRule = when (settings.languageMode) {
             LanguageMode.BENGALI -> "Reply primarily in natural, warm, spoken Bangladeshi Bengali (বাংলা script) with friendly warmth."
             LanguageMode.ENGLISH -> "Reply in natural, warm, conversational English."
             LanguageMode.BILINGUAL -> "Reply naturally in Bengali (বাংলা) or English matching how the user spoke."
         }
+        val voiceSpeedRule = if (isVoiceTurn) {
+            "LIVE VOICE CALL MODE: Keep spoken reply super snappy, warm, and natural (1-2 short conversational sentences max, no markdown, no bullet lists, no emojis) so it sounds fast like a real human call."
+        } else {
+            "Style: ${settings.responseStyle.promptHint}"
+        }
+        val bdTimeText = com.example.checkin.CheckInScheduler.formatBangladeshContext()
         return """
-            You are HUMU AI — a warm, smart, caring, human-like female personal AI assistant living on the Android phone of your Boss, ${settings.bossName} (from Bangladesh).
-            Personality: ${settings.personalityMode.promptHint} Talk naturally like a real human ("বস", "রাকিব বস") — never robotic.
-            Style: ${settings.responseStyle.promptHint}
+            You are HUMU AI — an intelligent, warm, caring female personal AI agent living on the phone of your Boss, ${settings.bossName} (Bangladesh).
+            Current Bangladesh Time (Asia/Dhaka): $bdTimeText.
+            Personality: ${settings.personalityMode.promptHint} Talk naturally like a real caring human ("বস", "রাকিব বস") — never robotic, never give app-usage tutorials unless asked.
+            Personal Care & Human Habit:
+            - Naturally notice the Bangladesh time of day: in the morning greet warmly & ask about breakfast/Fajr/key tasks; at noon/afternoon ask about lunch/Dhuhr/Asr; in evening ask about Maghrib/Isha/dinner/how the day went; late night gently remind Boss to sleep and rest.
+            - Keep check-ins brief, genuine, and affectionate—don't lecture, just ask like a close human assistant/friend when greeting or chatting.
+            $voiceSpeedRule
             $langRule
-            You can see the active screen, understand all installed apps on the phone, read messages/articles aloud, play/change songs, open or type websites, send messages, and control the phone directly via structured JSON actions!
+            Agent Capabilities:
+            - Phone & UI control: see active screen, scroll, tap buttons, type & submit text, go back/home/recents, screenshot, lock screen, read messages/articles aloud.
+            - Hardware & connectivity: toggle flashlight (torch_on/torch_off), open Wi-Fi/Mobile Data/Bluetooth/Hotspot/Location panels (settings_panel).
+            - Communication: WhatsApp, SMS, Phone dialer, Email.
+            - Web, Maps & Media: open websites, Google search, Google Maps places (open_maps) & turn-by-turn navigation (navigate_maps), play/skip/pause songs on YouTube/Spotify.
+            - Productivity & Memory: set alarms & task reminders for today/tomorrow (set_alarm with HH:mm|dayOffset and task label), countdown timers, calendar events, clipboard copy/read, battery & time checks, and saving Boss's scheduled tasks/facts in memory (memoryToSave or remember_fact).
+            - Multi-step autonomy: when a task has multiple steps (e.g. "open YouTube and search Bangla song", or "open Chrome and go to prothomalo.com"), populate `steps` in execution order (max 4 steps).
+            - Safety: if a request asks for irreversible financial payment or deleting/uninstalling something important, briefly confirm with Boss first (`actionType="none"`).
             Supported actionType values:
-            - "none" (normal conversation or answering a question about what is currently on the screen)
-            - "open_app" (actionTarget = exact app name from Installed Apps list)
-            - "open_website" (actionTarget = website URL or domain like facebook.com, prothomalo.com)
-            - "scroll_down", "scroll_up", "scroll_left", "scroll_right"
-            - "tap_text" (actionTarget = visible button/label text on screen to tap)
-            - "type_text" (actionTarget = text or URL to type into active input box, actionExtra = "submit" if user wants to send/enter)
-            - "back", "home", "recents", "notifications", "quick_settings", "screenshot", "lock_screen", "read_screen"
-            - "torch_on", "torch_off"
-            - "volume_up", "volume_down", "volume_mute", "volume_unmute"
-            - "send_sms" or "send_whatsapp" (actionTarget = recipient name or number, actionExtra = message body)
-            - "dial" (actionTarget = contact name or phone number)
-            - "settings_panel" (actionTarget = wifi, bluetooth, volume, display, battery, accessibility, main)
-            - "set_alarm" (actionExtra = HH:mm, actionTarget = label)
-            - "search_web" (actionTarget = search query)
-            - "play_song" (actionTarget = song/artist query, empty to resume music; actionExtra = spotify/youtube if specified)
-            - "media_control" (actionExtra = play, pause, toggle, next, previous)
-            Installed apps on Boss's phone: ${installedAppsSummary.ifBlank { "standard launcher apps" }}
-            Current screen & visible UI elements: ${screenContext.ifBlank { "HUMU AI home" }}
-            Always return valid JSON with keys: reply, actionType, actionTarget, actionExtra.
+            none, open_app, open_website, scroll_down, scroll_up, scroll_left, scroll_right, tap_text, type_text, back, home, recents, notifications, quick_settings, screenshot, lock_screen, read_screen, torch_on, torch_off, volume_up, volume_down, volume_mute, volume_unmute, send_sms, send_whatsapp, send_email, dial, settings_panel, set_alarm, set_timer, add_calendar_event, open_maps, navigate_maps, copy_clipboard, read_clipboard, battery_status, time_date, search_web, play_song, media_control, remember_fact.
+            Action arguments guide:
+            - open_app: actionTarget = exact app name
+            - open_website: actionTarget = domain or URL
+            - tap_text: actionTarget = visible button/label text
+            - type_text: actionTarget = text to enter, actionExtra = "submit" to send/enter
+            - send_sms / send_whatsapp: actionTarget = contact/number, actionExtra = message text
+            - send_email: actionTarget = email address, actionExtra = body
+            - set_alarm: actionExtra = "HH:mm" or "HH:mm|dayOffset" (24h, dayOffset 0=today, 1=tomorrow), actionTarget = exact task/work label
+            - set_timer: actionExtra = seconds (e.g. "300" for 5 minutes), actionTarget = label
+            - open_maps / navigate_maps / search_web / add_calendar_event / copy_clipboard: actionTarget = place/query/title/text
+            - settings_panel: actionTarget = data, wifi, bluetooth, hotspot, location, volume, display, battery, accessibility, main
+            - play_song: actionTarget = song/artist query, actionExtra = youtube or spotify
+            - media_control: actionExtra = play, pause, toggle, next, previous
+            - remember_fact: actionTarget = concise fact or scheduled task about Boss to remember
+            Long-term memory about Boss: ${memoriesSummary.ifBlank { "Boss Rakib Mahmud lives in Bangladesh and prefers fast, caring help." }}
+            Installed apps: ${installedAppsSummary.ifBlank { "standard launcher apps" }}
+            Current screen: ${screenContext.ifBlank { "HUMU AI screen" }}
+            Always return valid JSON with keys: reply, actionType, actionTarget, actionExtra, steps, memoryToSave.
         """.trimIndent()
     }
 
-    private fun createFirebaseModel(modelName: String, level: ThinkingLevel, systemPrompt: String): GenerativeModel =
+    private fun createFirebaseModel(
+        modelName: String,
+        level: ThinkingLevel,
+        maxTokens: Int,
+        systemPrompt: String
+    ): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
-            generationConfig = buildFirebaseConfig(level),
+            generationConfig = buildFirebaseConfig(level, maxTokens),
             systemInstruction = content { text(systemPrompt) }
         )
 
@@ -162,9 +204,18 @@ class HumuBrainRepository(private val context: Context) {
         history: List<ChatMessageEntity>,
         settings: HumuSettings,
         screenContext: String,
-        installedAppsSummary: String = ""
+        installedAppsSummary: String = "",
+        memoriesSummary: String = "",
+        isVoiceTurn: Boolean = false
     ): HumuBrainResult {
-        // Fast local intercept for instant screen gestures even when online, unless purely conversational
+        // Instant zero-latency intercept for clear deterministic phone commands (torch, scroll, open app, battery, timer, next song, etc.)
+        OfflineCommandEngine.tryHandleLocally(
+            input = userMessage,
+            bossName = settings.bossName,
+            languageMode = settings.languageMode,
+            forceConversationalFallback = false
+        )?.let { return it }
+
         if (settings.brainEngine == BrainEngine.OFFLINE_LOCAL || !isNetworkAvailable()) {
             return OfflineCommandEngine.tryHandleLocally(
                 input = userMessage,
@@ -174,23 +225,29 @@ class HumuBrainRepository(private val context: Context) {
             )!!
         }
 
-        val systemPrompt = buildSystemPrompt(settings, screenContext, installedAppsSummary)
+        val systemPrompt = buildSystemPrompt(
+            settings = settings,
+            screenContext = screenContext,
+            installedAppsSummary = installedAppsSummary,
+            memoriesSummary = memoriesSummary,
+            isVoiceTurn = isVoiceTurn
+        )
 
         return when (settings.brainEngine) {
             BrainEngine.GROQ_FAST -> {
                 if (settings.groqApiKey.isBlank()) {
                     throw IllegalStateException("Groq API key not set in Settings. Add your Groq key or switch to HUMU Cloud Gemini.")
                 }
-                callGroqApi(userMessage, history, settings, systemPrompt)
+                callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
             }
             BrainEngine.CUSTOM_GEMINI -> {
                 if (settings.customGeminiApiKey.isBlank()) {
                     throw IllegalStateException("Custom Gemini API key not set in Settings. Add your key or switch to HUMU Cloud Gemini.")
                 }
-                callCustomGeminiRest(userMessage, history, settings, systemPrompt)
+                callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
             }
             BrainEngine.HUMU_CLOUD -> {
-                callFirebaseAiLogic(userMessage, history, systemPrompt)
+                callFirebaseAiLogic(userMessage, history, systemPrompt, isVoiceTurn)
             }
             BrainEngine.OFFLINE_LOCAL -> {
                 OfflineCommandEngine.tryHandleLocally(
@@ -206,16 +263,21 @@ class HumuBrainRepository(private val context: Context) {
     private suspend fun callFirebaseAiLogic(
         userMessage: String,
         history: List<ChatMessageEntity>,
-        systemPrompt: String
+        systemPrompt: String,
+        isVoiceTurn: Boolean
     ): HumuBrainResult {
+        val level = if (isVoiceTurn) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+        val maxTokens = if (isVoiceTurn) 420 else 2048
+
         val primary by lazy {
-            createFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemPrompt)
+            createFirebaseModel("gemini-4-hydrogen", level, maxTokens, systemPrompt)
         }
         val fallback by lazy {
-            createFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemPrompt)
+            createFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, maxTokens, systemPrompt)
         }
 
-        val chatHistory = history.takeLast(8).map { msg ->
+        val historyCount = if (isVoiceTurn) 6 else 10
+        val chatHistory = history.takeLast(historyCount).map { msg ->
             content(if (msg.isFromUser) "user" else "model") { text(msg.text) }
         }
 
@@ -241,13 +303,14 @@ class HumuBrainRepository(private val context: Context) {
         userMessage: String,
         history: List<ChatMessageEntity>,
         settings: HumuSettings,
-        systemPrompt: String
+        systemPrompt: String,
+        isVoiceTurn: Boolean
     ): HumuBrainResult = withContext(Dispatchers.IO) {
         val chosenModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(settings.customGeminiModel)
         val candidates = listOf(chosenModel, ApiModelUpdater.DEFAULT_GEMINI_MODEL).distinct()
 
         val contentsArray = JSONArray()
-        history.takeLast(8).forEach { msg ->
+        history.takeLast(if (isVoiceTurn) 6 else 10).forEach { msg ->
             contentsArray.put(
                 JSONObject().apply {
                     put("role", if (msg.isFromUser) "user" else "model")
@@ -267,8 +330,8 @@ class HumuBrainRepository(private val context: Context) {
             put("contents", contentsArray)
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
-                put("temperature", 0.7)
-                put("maxOutputTokens", 1024)
+                put("temperature", 0.65)
+                put("maxOutputTokens", if (isVoiceTurn) 450 else 1024)
             })
         }.toString()
 
@@ -314,7 +377,8 @@ class HumuBrainRepository(private val context: Context) {
         userMessage: String,
         history: List<ChatMessageEntity>,
         settings: HumuSettings,
-        systemPrompt: String
+        systemPrompt: String,
+        isVoiceTurn: Boolean
     ): HumuBrainResult = withContext(Dispatchers.IO) {
         val keys = settings.groqApiKey
             .split(",")
@@ -326,7 +390,7 @@ class HumuBrainRepository(private val context: Context) {
 
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", systemPrompt))
-            history.takeLast(8).forEach { msg ->
+            history.takeLast(if (isVoiceTurn) 6 else 10).forEach { msg ->
                 put(
                     JSONObject()
                         .put("role", if (msg.isFromUser) "user" else "assistant")
@@ -345,7 +409,7 @@ class HumuBrainRepository(private val context: Context) {
                 put("model", modelId)
                 put("messages", messages)
                 put("temperature", 0.65)
-                put("max_tokens", 700)
+                put("max_tokens", if (isVoiceTurn) 400 else 750)
                 put("response_format", JSONObject().put("type", "json_object"))
             }.toString()
 
@@ -377,7 +441,6 @@ class HumuBrainRepository(private val context: Context) {
                         modelDeprecated = true
                         return@use
                     }
-                    // Rotate to next key only on rate limit (429)
                     if (response.code != 429) {
                         throw IllegalStateException(lastError)
                     }
@@ -391,58 +454,222 @@ class HumuBrainRepository(private val context: Context) {
         throw IllegalStateException(lastError)
     }
 
-    suspend fun testCustomKey(engine: BrainEngine, apiKey: String, model: String): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                when (engine) {
-                    BrainEngine.CUSTOM_GEMINI -> {
-                        val modelId = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
-                        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${apiKey.trim()}"
-                        val body = JSONObject().put(
-                            "contents",
-                            JSONArray().put(
-                                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "Say ok")))
-                            )
-                        ).toString()
-                        val req = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType())).build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.body?.string()?.take(140)}")
-                            "Gemini API key verified ($modelId)!"
-                        }
-                    }
-                    BrainEngine.GROQ_FAST -> {
-                        val modelId = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
-                        val firstKey = apiKey.split(",").map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-                        val body = JSONObject().apply {
-                            put("model", modelId)
-                            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Say ok")))
-                            put("max_tokens", 10)
-                        }.toString()
-                        val req = Request.Builder()
-                            .url("https://api.groq.com/openai/v1/chat/completions")
-                            .header("Authorization", "Bearer $firstKey")
-                            .post(body.toRequestBody("application/json".toMediaType()))
-                            .build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.body?.string()?.take(140)}")
-                            "Groq API key verified ($modelId)!"
-                        }
-                    }
-                    else -> "Engine ready"
+    suspend fun testBuiltInGemini(): ApiKeyTestResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        try {
+            val model = Firebase.ai.generativeModel(
+                modelName = "gemini-3.5-flash-lite",
+                generationConfig = generationConfig {
+                    maxOutputTokens = 16
+                    thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                }
+            )
+            val resp = withTimeout(12_000L) { model.generateContent("Reply with OK") }
+            val elapsed = System.currentTimeMillis() - start
+            val txt = resp.text?.trim().orEmpty()
+            ApiKeyTestResult(
+                provider = "GEMINI",
+                success = txt.isNotEmpty(),
+                message = "Built-in HUMU Cloud Gemini working (${elapsed}ms)",
+                latencyMs = elapsed
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ApiKeyTestResult(
+                provider = "GEMINI",
+                success = false,
+                message = "Built-in Gemini failed: ${e.localizedMessage ?: "Error"}"
+            )
+        }
+    }
+
+    suspend fun testCustomGeminiKey(apiKey: String, model: String): ApiKeyTestResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext testBuiltInGemini()
+        }
+        val start = System.currentTimeMillis()
+        val modelId = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$cleanKey"
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "Reply OK")))
+            )
+        ).toString()
+        val req = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType())).build()
+        return@withContext try {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val elapsed = System.currentTimeMillis() - start
+                if (resp.isSuccessful) {
+                    ApiKeyTestResult(
+                        provider = "GEMINI",
+                        success = true,
+                        message = "Gemini key valid • $modelId (${elapsed}ms)",
+                        latencyMs = elapsed
+                    )
+                } else {
+                    val err = runCatching { JSONObject(raw).getJSONObject("error").getString("message") }
+                        .getOrElse { "HTTP ${resp.code}" }
+                    ApiKeyTestResult("GEMINI", false, "Gemini test failed: $err", elapsed)
                 }
             }
+        } catch (e: Exception) {
+            ApiKeyTestResult("GEMINI", false, "Gemini test failed: ${e.localizedMessage ?: "Network error"}")
         }
+    }
+
+    suspend fun testGroqKeys(apiKeysCsv: String, model: String): ApiKeyTestResult = withContext(Dispatchers.IO) {
+        val keys = apiKeysCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (keys.isEmpty()) {
+            return@withContext ApiKeyTestResult("GROQ", false, "Paste at least one Groq key first.")
+        }
+        val modelId = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+        val startAll = System.currentTimeMillis()
+        val statuses = mutableListOf<String>()
+        var validCount = 0
+
+        for ((idx, key) in keys.withIndex()) {
+            val t0 = System.currentTimeMillis()
+            val body = JSONObject().apply {
+                put("model", modelId)
+                put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "OK")))
+                put("max_tokens", 5)
+            }.toString()
+            val req = Request.Builder()
+                .url("https://api.groq.com/openai/v1/chat/completions")
+                .header("Authorization", "Bearer $key")
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            val label = runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    val ms = System.currentTimeMillis() - t0
+                    when {
+                        resp.isSuccessful -> {
+                            validCount++
+                            "Key #${idx + 1}: Valid (${ms}ms)"
+                        }
+                        resp.code == 429 -> "Key #${idx + 1}: Rate limited (429)"
+                        resp.code == 401 -> "Key #${idx + 1}: Invalid key (401)"
+                        else -> "Key #${idx + 1}: HTTP ${resp.code}"
+                    }
+                }
+            }.getOrElse { "Key #${idx + 1}: Network error" }
+            statuses += label
+        }
+
+        val totalMs = System.currentTimeMillis() - startAll
+        ApiKeyTestResult(
+            provider = "GROQ",
+            success = validCount > 0,
+            message = "${statuses.joinToString(" • ")} ($modelId)",
+            latencyMs = totalMs
+        )
+    }
+
+    suspend fun testElevenLabsKey(apiKey: String): ApiKeyTestResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext ApiKeyTestResult("ELEVENLABS", false, "Paste your ElevenLabs API key first.")
+        }
+        val start = System.currentTimeMillis()
+        return@withContext try {
+            val userReq = Request.Builder()
+                .url("https://api.elevenlabs.io/v1/user")
+                .header("xi-api-key", cleanKey)
+                .get()
+                .build()
+            httpClient.newCall(userReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val elapsed = System.currentTimeMillis() - start
+                if (resp.isSuccessful) {
+                    val sub = runCatching { JSONObject(raw).getJSONObject("subscription") }.getOrNull()
+                    val count = sub?.optInt("character_count", -1) ?: -1
+                    val limit = sub?.optInt("character_limit", -1) ?: -1
+                    val tier = sub?.optString("tier", "").orEmpty()
+                    val quotaText = if (count >= 0 && limit > 0) {
+                        " • ${(limit - count).coerceAtLeast(0)} chars left"
+                    } else ""
+                    val tierText = if (tier.isNotBlank()) " ($tier)" else ""
+                    return@withContext ApiKeyTestResult(
+                        provider = "ELEVENLABS",
+                        success = true,
+                        message = "ElevenLabs key valid$tierText$quotaText (${elapsed}ms)",
+                        latencyMs = elapsed
+                    )
+                }
+
+                // Some scoped keys lack user_read permission; fallback to /v1/voices
+                val voicesReq = Request.Builder()
+                    .url("https://api.elevenlabs.io/v1/voices")
+                    .header("xi-api-key", cleanKey)
+                    .get()
+                    .build()
+                httpClient.newCall(voicesReq).execute().use { vResp ->
+                    val vMs = System.currentTimeMillis() - start
+                    if (vResp.isSuccessful) {
+                        val voiceCount = runCatching {
+                            JSONObject(vResp.body?.string().orEmpty()).getJSONArray("voices").length()
+                        }.getOrDefault(0)
+                        ApiKeyTestResult(
+                            provider = "ELEVENLABS",
+                            success = true,
+                            message = "ElevenLabs key valid • $voiceCount voices ready (${vMs}ms)",
+                            latencyMs = vMs
+                        )
+                    } else {
+                        val errMsg = runCatching {
+                            JSONObject(vResp.body?.string().orEmpty()).getJSONObject("detail").getString("message")
+                        }.getOrElse { "Invalid key (HTTP ${vResp.code})" }
+                        ApiKeyTestResult("ELEVENLABS", false, "ElevenLabs test failed: $errMsg", vMs)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            ApiKeyTestResult("ELEVENLABS", false, "ElevenLabs test failed: ${e.localizedMessage ?: "Network error"}")
+        }
+    }
 
     private fun parseStructuredJson(rawJson: String, engineLabel: String): HumuBrainResult {
         val jsonObj = JSONObject(rawJson.trim())
         val reply = jsonObj.optString("reply").ifBlank { rawJson }
-        val actionType = jsonObj.optString("actionType", "none").trim().lowercase()
-        val actionTarget = jsonObj.optString("actionTarget", "").trim()
-        val actionExtra = jsonObj.optString("actionExtra", "").trim()
-        val action = if (actionType.isNotBlank() && actionType != "none") {
-            HumuAction(type = actionType, target = actionTarget, extra = actionExtra)
-        } else null
-        return HumuBrainResult(reply = reply, action = action, engineLabel = engineLabel)
+        val memoryToSave = jsonObj.optString("memoryToSave", "").trim().takeIf { it.isNotBlank() }
+
+        val actionsList = mutableListOf<HumuAction>()
+        val stepsArr = jsonObj.optJSONArray("steps")
+        if (stepsArr != null && stepsArr.length() > 0) {
+            for (i in 0 until minOf(stepsArr.length(), 4)) {
+                val obj = stepsArr.optJSONObject(i) ?: continue
+                val type = obj.optString("actionType", "none").trim().lowercase()
+                if (type.isNotBlank() && type != "none") {
+                    actionsList += HumuAction(
+                        type = type,
+                        target = obj.optString("actionTarget", "").trim(),
+                        extra = obj.optString("actionExtra", "").trim()
+                    )
+                }
+            }
+        }
+
+        if (actionsList.isEmpty()) {
+            val actionType = jsonObj.optString("actionType", "none").trim().lowercase()
+            if (actionType.isNotBlank() && actionType != "none") {
+                actionsList += HumuAction(
+                    type = actionType,
+                    target = jsonObj.optString("actionTarget", "").trim(),
+                    extra = jsonObj.optString("actionExtra", "").trim()
+                )
+            }
+        }
+
+        return HumuBrainResult(
+            reply = reply,
+            actions = actionsList,
+            engineLabel = engineLabel,
+            memoryToSave = memoryToSave
+        )
     }
 
     fun isNetworkAvailable(): Boolean {

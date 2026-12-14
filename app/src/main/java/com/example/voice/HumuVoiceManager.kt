@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
@@ -32,8 +33,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class VoiceOption(
     val name: String,
@@ -48,8 +49,13 @@ class HumuVoiceManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val assistantAudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -57,12 +63,25 @@ class HumuVoiceManager(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var elevenLabsJob: Job? = null
     private var ttsReady = false
+    private var pendingSpeech: Triple<String, LanguageMode, Long>? = null
+
+    private val utteranceToken = AtomicLong(0L)
+    private var activeCompletionToken = -1L
+    private var onSpeechFinishedCallback: (() -> Unit)? = null
+
+    private var cachedVoices: List<Voice> = emptyList()
+    private var cachedBnVoice: Voice? = null
+    private var cachedEnVoice: Voice? = null
+    private var activeVoiceKey: String = ""
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _activeSpokenText = MutableStateFlow("")
+    val activeSpokenText: StateFlow<String> = _activeSpokenText.asStateFlow()
 
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
@@ -77,9 +96,11 @@ class HumuVoiceManager(private val context: Context) {
     val voiceError: StateFlow<String?> = _voiceError.asStateFlow()
 
     private var onFinalResultCallback: ((String) -> Unit)? = null
-    private var currentPitch = 1.14f
-    private var currentRate = 1.08f
-    private var currentVolume = 0.85f
+    private var onErrorCallback: ((Int, String) -> Unit)? = null
+
+    private var currentPitch = 1.16f
+    private var currentRate = 1.10f
+    private var currentVolume = 0.90f
     private var currentLanguageMode = LanguageMode.BENGALI
     private var preferredVoiceName = ""
     private var elevenLabsKey = ""
@@ -94,6 +115,7 @@ class HumuVoiceManager(private val context: Context) {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ttsReady = true
+                runCatching { tts?.setAudioAttributes(assistantAudioAttributes) }
                 refreshVoices()
                 applyVoiceConfig(
                     pitch = currentPitch,
@@ -111,23 +133,52 @@ class HumuVoiceManager(private val context: Context) {
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        notifySpeechDone(utteranceId?.toLongOrNull())
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        notifySpeechDone(utteranceId?.toLongOrNull())
                     }
                 })
+                val queued = pendingSpeech
+                pendingSpeech = null
+                if (queued != null && queued.third == activeCompletionToken) {
+                    mainHandler.post {
+                        if (queued.third == activeCompletionToken) {
+                            speakWithDeviceTts(queued.first, queued.second, queued.third)
+                        }
+                    }
+                }
             } else {
                 Log.e(TAG, "TTS initialization failed with status $status")
+                val queued = pendingSpeech
+                pendingSpeech = null
+                if (queued != null) {
+                    notifySpeechDone(queued.third)
+                }
             }
+        }
+    }
+
+    private fun notifySpeechDone(token: Long?) {
+        mainHandler.post {
+            if (token != null && token != activeCompletionToken) return@post
+            _isSpeaking.value = false
+            _activeSpokenText.value = ""
+            val cb = onSpeechFinishedCallback
+            onSpeechFinishedCallback = null
+            cb?.invoke()
         }
     }
 
     fun refreshVoices() {
         val engine = tts ?: return
         val voices = runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
+        cachedVoices = voices
+        cachedBnVoice = pickBestFemaleVoice(voices, Locale("bn", "BD"))
+        cachedEnVoice = pickBestFemaleVoice(voices, Locale("en", "US"))
+
         var bnIndex = 1
         var enIndex = 1
         val filtered = voices
@@ -137,14 +188,15 @@ class HumuVoiceManager(private val context: Context) {
             }
             .sortedWith(
                 compareByDescending<Voice> { it.locale.language == "bn" }
-                    .thenByDescending { isLikelyFemaleVoice(it.name) }
+                    .thenByDescending { isLikelyFemaleVoice(it) }
+                    .thenBy { isLikelyMaleVoice(it) }
                     .thenByDescending { !it.isNetworkConnectionRequired }
                     .thenByDescending { it.quality }
                     .thenBy { it.name }
             )
             .map { v ->
-                val female = isLikelyFemaleVoice(v.name)
-                val male = isLikelyMaleVoice(v.name)
+                val female = isLikelyFemaleVoice(v)
+                val male = isLikelyMaleVoice(v)
                 val langCode = v.locale.language.lowercase()
                 val idx = if (langCode == "bn") bnIndex++ else enIndex++
                 val genderHint = when {
@@ -183,11 +235,11 @@ class HumuVoiceManager(private val context: Context) {
         elevenLabsKey = elevenApiKey
         elevenLabsVoiceId = elevenVoice
         elevenLabsModelId = ApiModelUpdater.normalizeElevenLabsModel(elevenModel)
+        activeVoiceKey = ""
 
         val engine = tts ?: return
         if (!ttsReady) return
 
-        engine.setPitch(pitch.coerceIn(0.75f, 1.5f))
         engine.setSpeechRate(rate.coerceIn(0.75f, 1.6f))
 
         val targetLocale = when (languageMode) {
@@ -195,16 +247,25 @@ class HumuVoiceManager(private val context: Context) {
             LanguageMode.BENGALI, LanguageMode.BILINGUAL -> Locale("bn", "BD")
         }
 
-        val allVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
+        val allVoices = cachedVoices.ifEmpty {
+            runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }.also { cachedVoices = it }
+        }
         val chosen = if (voiceName.isNotBlank()) {
             allVoices.firstOrNull { it.name == voiceName }
         } else {
-            pickBestFemaleVoice(allVoices, targetLocale)
+            null
+        } ?: if (targetLocale.language == "bn") {
+            cachedBnVoice ?: pickBestFemaleVoice(allVoices, targetLocale)
+        } else {
+            cachedEnVoice ?: pickBestFemaleVoice(allVoices, targetLocale)
         }
 
         if (chosen != null) {
             engine.voice = chosen
+            activeVoiceKey = chosen.name
+            engine.setPitch(effectiveFemalePitch(pitch, chosen))
         } else {
+            engine.setPitch(maxOf(pitch, 1.18f).coerceIn(0.75f, 1.5f))
             val res = engine.setLanguage(targetLocale)
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                 engine.setLanguage(Locale("bn", "IN"))
@@ -215,37 +276,79 @@ class HumuVoiceManager(private val context: Context) {
     private fun pickBestFemaleVoice(voices: List<Voice>, targetLocale: Locale): Voice? {
         val langVoices = voices.filter { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
         val pool = if (langVoices.isNotEmpty()) langVoices else voices.filter { it.locale.language == "en" }
-        return pool.sortedWith(
-            compareByDescending<Voice> { it.locale.country.equals(targetLocale.country, ignoreCase = true) }
-                .thenByDescending { isLikelyFemaleVoice(it.name) }
+        if (pool.isEmpty()) return null
+
+        // Strictly avoid confirmed male voices whenever any non-male voice exists
+        val nonMale = pool.filterNot { isLikelyMaleVoice(it) }
+        val searchPool = if (nonMale.isNotEmpty()) nonMale else pool
+
+        return searchPool.sortedWith(
+            compareByDescending<Voice> { isLikelyFemaleVoice(it) }
+                .thenByDescending { it.locale.country.equals(targetLocale.country, ignoreCase = true) }
                 .thenByDescending { !it.isNetworkConnectionRequired }
                 .thenByDescending { it.quality }
         ).firstOrNull()
     }
 
-    private fun isLikelyFemaleVoice(name: String): Boolean {
-        val lower = name.lowercase()
-        return lower.contains("female") ||
-            lower.contains("bng-x-bnx") ||
-            lower.contains("bn-bd-x-") ||
-            lower.contains("-sfg") ||
-            lower.contains("-f00") ||
-            lower.contains("tpf") ||
-            lower.contains("iob") ||
-            lower.contains("samantha") ||
-            lower.contains("lekha") ||
-            lower.contains("veena") ||
-            lower.contains("karen")
+    private fun effectiveFemalePitch(requestedPitch: Float, voice: Voice?): Float {
+        val base = when {
+            voice != null && isLikelyMaleVoice(voice) -> maxOf(requestedPitch, 1.32f)
+            voice != null && isLikelyFemaleVoice(voice) -> requestedPitch
+            else -> maxOf(requestedPitch, 1.16f)
+        }
+        return base.coerceIn(0.75f, 1.5f)
     }
 
-    private fun isLikelyMaleVoice(name: String): Boolean {
-        val lower = name.lowercase()
-        return lower.contains("-male") ||
-            lower.contains("_male") ||
-            lower.contains("-m00") ||
-            lower.contains("bng-x-bnm") ||
-            lower.contains("-iol") ||
-            lower.contains("-iom")
+    private fun voiceSignalText(voice: Voice): String {
+        val features = runCatching { voice.features?.joinToString(" ").orEmpty() }.getOrElse { "" }
+        return "${voice.name} $features".lowercase()
+    }
+
+    private fun isLikelyMaleVoice(voice: Voice): Boolean {
+        val signal = voiceSignalText(voice)
+        if ("female" in signal) return false
+        return MALE_WORD_REGEX.containsMatchIn(signal) ||
+            signal.contains("-male") ||
+            signal.contains("_male") ||
+            signal.contains("-m00") ||
+            signal.contains("-m01") ||
+            signal.contains("bng-x-bnm") ||
+            signal.contains("bnm") ||
+            signal.contains("-bad") ||
+            signal.contains("-iol") ||
+            signal.contains("-iom") ||
+            signal.contains("-iog") ||
+            signal.contains("-rjs") ||
+            signal.contains("-tpb")
+    }
+
+    private fun isLikelyFemaleVoice(voice: Voice): Boolean {
+        if (isLikelyMaleVoice(voice)) return false
+        val signal = voiceSignalText(voice)
+        return signal.contains("female") ||
+            signal.contains("bng-x-bnx") ||
+            signal.contains("bn-bd-x-ban") ||
+            signal.contains("bn-in-x-bnf") ||
+            signal.contains("bn-in-x-bna") ||
+            signal.contains("bnf") ||
+            signal.contains("bnx") ||
+            signal.contains("-sfg") ||
+            signal.contains("-f00") ||
+            signal.contains("-f01") ||
+            signal.contains("tpf") ||
+            signal.contains("tpc") ||
+            signal.contains("iob") ||
+            signal.contains("-ena") ||
+            signal.contains("-ene") ||
+            signal.contains("-gba") ||
+            signal.contains("-gbc") ||
+            signal.contains("samantha") ||
+            signal.contains("lekha") ||
+            signal.contains("veena") ||
+            signal.contains("karen") ||
+            signal.contains("neerja") ||
+            signal.contains("aria") ||
+            signal.contains("jenny")
     }
 
     fun previewSpecificDeviceVoice(
@@ -258,79 +361,126 @@ class HumuVoiceManager(private val context: Context) {
         stopSpeaking()
         val engine = tts ?: return
         if (!ttsReady) return
-        engine.setPitch(pitch.coerceIn(0.75f, 1.5f))
         engine.setSpeechRate(rate.coerceIn(0.75f, 1.6f))
-        val allVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
-        val chosen = if (voiceName.isNotBlank()) allVoices.firstOrNull { it.name == voiceName } else null
-        if (chosen != null) {
-            engine.voice = chosen
-        } else {
-            val locale = if (languageMode == LanguageMode.ENGLISH) Locale("en", "US") else Locale("bn", "BD")
-            pickBestFemaleVoice(allVoices, locale)?.let { engine.voice = it }
+        val allVoices = cachedVoices.ifEmpty {
+            runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
         }
+        val chosen = if (voiceName.isNotBlank()) allVoices.firstOrNull { it.name == voiceName } else null
+        val resolved = chosen ?: run {
+            val locale = if (languageMode == LanguageMode.ENGLISH) Locale("en", "US") else Locale("bn", "BD")
+            pickBestFemaleVoice(allVoices, locale)
+        }
+        if (resolved != null) {
+            engine.voice = resolved
+            activeVoiceKey = resolved.name
+        }
+        engine.setPitch(effectiveFemalePitch(pitch, resolved))
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
         }
-        engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+        val token = utteranceToken.incrementAndGet()
+        activeCompletionToken = token
+        onSpeechFinishedCallback = null
+        engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, params, token.toString())
     }
 
-    fun speak(text: String, languageMode: LanguageMode = currentLanguageMode) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+    fun speak(
+        text: String,
+        languageMode: LanguageMode = currentLanguageMode,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        val clean = sanitizeForSpeech(text)
+        if (clean.isEmpty()) {
+            onCompleted?.invoke()
+            return
+        }
 
         stopSpeaking()
+        val token = utteranceToken.incrementAndGet()
+        activeCompletionToken = token
+        onSpeechFinishedCallback = onCompleted
+        _activeSpokenText.value = clean
 
         if (elevenLabsKey.isNotBlank() && elevenLabsVoiceId.isNotBlank()) {
+            _isSpeaking.value = true
             elevenLabsJob = scope.launch {
-                val played = trySpeakWithElevenLabs(clean, elevenLabsKey, elevenLabsVoiceId)
-                if (!played) {
+                val played = trySpeakWithElevenLabs(clean, elevenLabsKey, elevenLabsVoiceId, token)
+                if (!played && activeCompletionToken == token) {
                     withContext(Dispatchers.Main) {
-                        speakWithDeviceTts(clean, languageMode)
+                        if (activeCompletionToken == token) {
+                            speakWithDeviceTts(clean, languageMode, token)
+                        }
                     }
                 }
             }
             return
         }
 
-        speakWithDeviceTts(clean, languageMode)
+        speakWithDeviceTts(clean, languageMode, token)
     }
 
-    private fun speakWithDeviceTts(clean: String, languageMode: LanguageMode) {
-        val engine = tts ?: return
-        if (!ttsReady) return
+    private fun sanitizeForSpeech(raw: String): String {
+        return raw
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .replace(Regex("(?m)^#{1,6}\\s+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
 
-        val hasBengaliScript = clean.any { it in '\u0980'..'\u09FF' }
-        val dynamicMode = if (hasBengaliScript) LanguageMode.BENGALI else if (languageMode == LanguageMode.ENGLISH) LanguageMode.ENGLISH else LanguageMode.BILINGUAL
-        if (preferredVoiceName.isBlank()) {
-            val voices = runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
-            val locale = if (hasBengaliScript) Locale("bn", "BD") else Locale("en", "US")
-            pickBestFemaleVoice(voices, locale)?.let { engine.voice = it }
-        } else {
-            applyVoiceConfig(currentPitch, currentRate, currentVolume, preferredVoiceName, dynamicMode)
+    private fun speakWithDeviceTts(clean: String, languageMode: LanguageMode, token: Long) {
+        val engine = tts
+        if (engine == null) {
+            notifySpeechDone(token)
+            return
+        }
+        if (!ttsReady) {
+            pendingSpeech = Triple(clean, languageMode, token)
+            _isSpeaking.value = true
+            return
         }
 
-        engine.setPitch(currentPitch)
-        engine.setSpeechRate(currentRate)
+        val hasBengaliScript = clean.any { it in '\u0980'..'\u09FF' }
+        val desiredVoice = (if (preferredVoiceName.isNotBlank()) {
+            cachedVoices.firstOrNull { it.name == preferredVoiceName }
+        } else null) ?: when {
+            hasBengaliScript -> cachedBnVoice ?: cachedEnVoice
+            languageMode == LanguageMode.ENGLISH -> cachedEnVoice ?: cachedBnVoice
+            else -> cachedBnVoice ?: cachedEnVoice
+        }
+
+        if (desiredVoice != null && desiredVoice.name != activeVoiceKey) {
+            engine.voice = desiredVoice
+            activeVoiceKey = desiredVoice.name
+        }
+
+        engine.setPitch(effectiveFemalePitch(currentPitch, desiredVoice))
+        engine.setSpeechRate(currentRate.coerceIn(0.75f, 1.6f))
 
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
         }
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+        _isSpeaking.value = true
+        val res = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, token.toString())
+        if (res == TextToSpeech.ERROR) {
+            notifySpeechDone(token)
+        }
     }
 
-    private fun trySpeakWithElevenLabs(text: String, apiKey: String, voiceId: String): Boolean {
+    private fun trySpeakWithElevenLabs(text: String, apiKey: String, voiceId: String, token: Long): Boolean {
         return try {
             val payload = JSONObject().apply {
                 put("text", text)
                 put("model_id", elevenLabsModelId.ifBlank { ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL })
                 put("voice_settings", JSONObject().apply {
-                    put("stability", 0.48)
+                    put("stability", 0.45)
                     put("similarity_boost", 0.78)
                 })
             }.toString()
 
             val request = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
+                .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId?optimize_streaming_latency=3&output_format=mp3_22050_32")
                 .header("xi-api-key", apiKey.trim())
                 .header("Accept", "audio/mpeg")
                 .post(payload.toRequestBody("application/json".toMediaType()))
@@ -339,32 +489,42 @@ class HumuVoiceManager(private val context: Context) {
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return false
                 val bytes = response.body?.bytes() ?: return false
+                if (activeCompletionToken != token) return true
+
                 val tempFile = File(context.cacheDir, "humu_tts_${System.currentTimeMillis()}.mp3")
                 tempFile.writeBytes(bytes)
 
                 mainHandler.post {
+                    if (activeCompletionToken != token) {
+                        runCatching { tempFile.delete() }
+                        return@post
+                    }
                     runCatching {
                         mediaPlayer?.release()
                         mediaPlayer = MediaPlayer().apply {
+                            setAudioAttributes(assistantAudioAttributes)
                             setDataSource(tempFile.absolutePath)
                             setVolume(currentVolume, currentVolume)
                             setOnPreparedListener {
-                                _isSpeaking.value = true
-                                start()
+                                if (activeCompletionToken == token) {
+                                    _isSpeaking.value = true
+                                    start()
+                                }
                             }
                             setOnCompletionListener {
-                                _isSpeaking.value = false
                                 runCatching { tempFile.delete() }
+                                notifySpeechDone(token)
                             }
                             setOnErrorListener { _, _, _ ->
-                                _isSpeaking.value = false
                                 runCatching { tempFile.delete() }
+                                notifySpeechDone(token)
                                 true
                             }
                             prepareAsync()
                         }
                     }.onFailure {
-                        _isSpeaking.value = false
+                        runCatching { tempFile.delete() }
+                        notifySpeechDone(token)
                     }
                 }
                 true
@@ -376,6 +536,9 @@ class HumuVoiceManager(private val context: Context) {
     }
 
     fun stopSpeaking() {
+        activeCompletionToken = -1L
+        onSpeechFinishedCallback = null
+        pendingSpeech = null
         elevenLabsJob?.cancel()
         tts?.stop()
         runCatching {
@@ -384,19 +547,24 @@ class HumuVoiceManager(private val context: Context) {
         }
         mediaPlayer = null
         _isSpeaking.value = false
+        _activeSpokenText.value = ""
     }
 
     fun startListening(
         languageMode: LanguageMode,
         preferOffline: Boolean,
+        onError: ((Int, String) -> Unit)? = null,
         onResult: (String) -> Unit
     ) {
         onFinalResultCallback = onResult
+        onErrorCallback = onError
         _voiceError.value = null
         mainHandler.post {
             stopSpeaking()
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                _voiceError.value = "Speech recognition service unavailable on this device."
+                val msg = "Speech recognition service unavailable on this device."
+                _voiceError.value = msg
+                onErrorCallback?.invoke(-1, msg)
                 return@post
             }
 
@@ -432,7 +600,11 @@ class HumuVoiceManager(private val context: Context) {
                                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission lagbe."
                                 else -> "Voice recognition error ($error)."
                             }
-                            _voiceError.value = msg
+                            if (onErrorCallback != null) {
+                                onErrorCallback?.invoke(error, msg)
+                            } else {
+                                _voiceError.value = msg
+                            }
                         }
 
                         override fun onResults(results: Bundle?) {
@@ -443,6 +615,8 @@ class HumuVoiceManager(private val context: Context) {
                             _partialTranscript.value = best
                             if (best.isNotEmpty()) {
                                 onFinalResultCallback?.invoke(best)
+                            } else {
+                                onErrorCallback?.invoke(SpeechRecognizer.ERROR_NO_MATCH, "")
                             }
                         }
 
@@ -465,6 +639,10 @@ class HumuVoiceManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageMode.speechLocale)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    // Snappy end-of-speech thresholds so HUMU responds like a live human call
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
                     if (preferOffline) {
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     }
@@ -474,14 +652,19 @@ class HumuVoiceManager(private val context: Context) {
             } catch (e: Exception) {
                 Log.e(TAG, "Speech start failed", e)
                 _isListening.value = false
-                _voiceError.value = "Could not start voice listener."
+                val msg = "Could not start voice listener."
+                _voiceError.value = msg
+                onErrorCallback?.invoke(-2, msg)
             }
         }
     }
 
     fun stopListening() {
         mainHandler.post {
-            runCatching { speechRecognizer?.stopListening() }
+            onErrorCallback = null
+            runCatching { speechRecognizer?.cancel() }
+            runCatching { speechRecognizer?.destroy() }
+            speechRecognizer = null
             _isListening.value = false
             _rmsLevel.value = 0f
         }
@@ -491,7 +674,16 @@ class HumuVoiceManager(private val context: Context) {
         _voiceError.value = null
     }
 
+    fun setVoiceError(message: String?) {
+        _voiceError.value = message
+    }
+
     fun release() {
+        utteranceToken.incrementAndGet()
+        activeCompletionToken = -1L
+        onSpeechFinishedCallback = null
+        pendingSpeech = null
+        _activeSpokenText.value = ""
         elevenLabsJob?.cancel()
         scope.cancel()
         mainHandler.post {
@@ -511,5 +703,6 @@ class HumuVoiceManager(private val context: Context) {
 
     companion object {
         private const val TAG = "HumuVoiceManager"
+        private val MALE_WORD_REGEX = Regex("\\bmale\\b")
     }
 }

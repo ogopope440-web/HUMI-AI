@@ -1,17 +1,19 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.ai.ApiModelUpdater
 import com.example.ai.ElevenRemoteVoice
 import com.example.ai.HumuAction
 import com.example.ai.HumuBrainRepository
-import com.example.ai.OfflineCommandEngine
 import com.example.checkin.CheckInScheduler
+import com.example.data.db.AgentMemoryEntity
 import com.example.data.db.ChatMessageEntity
 import com.example.data.db.CheckInEntity
 import com.example.data.db.CommandLogEntity
@@ -30,11 +32,14 @@ import com.example.device.InstalledAppInfo
 import com.example.voice.HumuVoiceManager
 import com.example.voice.VoiceOption
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -76,6 +81,12 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
+    val agentMemories: StateFlow<List<AgentMemoryEntity>> = dao.observeMemories().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
     val installedApps: StateFlow<List<InstalledAppInfo>> = deviceController.installedApps
     val isTorchOn: StateFlow<Boolean> = deviceController.isTorchOn
     val isAccessibilityConnected: StateFlow<Boolean> = HumuAccessibilityBridge.isConnected
@@ -83,16 +94,29 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     val isListening: StateFlow<Boolean> = voiceManager.isListening
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
+    val activeSpokenText: StateFlow<String> = voiceManager.activeSpokenText
     val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
     val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
     val voiceError: StateFlow<String?> = voiceManager.voiceError
     val availableVoices: StateFlow<List<VoiceOption>> = voiceManager.availableVoices
+
+    private val _isLiveCallActive = MutableStateFlow(false)
+    val isLiveCallActive: StateFlow<Boolean> = _isLiveCallActive.asStateFlow()
+
+    private val _isMicMuted = MutableStateFlow(false)
+    val isMicMuted: StateFlow<Boolean> = _isMicMuted.asStateFlow()
 
     private val _aiTurnState = MutableStateFlow<AiTurnState>(AiTurnState.Idle)
     val aiTurnState: StateFlow<AiTurnState> = _aiTurnState.asStateFlow()
 
     private val _keyTestStatus = MutableStateFlow<String?>(null)
     val keyTestStatus: StateFlow<String?> = _keyTestStatus.asStateFlow()
+
+    private val _testingProvider = MutableStateFlow<String?>(null)
+    val testingProvider: StateFlow<String?> = _testingProvider.asStateFlow()
+
+    private val _providerTestResults = MutableStateFlow<Map<String, ApiKeyTestResult>>(emptyMap())
+    val providerTestResults: StateFlow<Map<String, ApiKeyTestResult>> = _providerTestResults.asStateFlow()
 
     private val _needsAccessibilityBanner = MutableStateFlow(false)
     val needsAccessibilityBanner: StateFlow<Boolean> = _needsAccessibilityBanner.asStateFlow()
@@ -115,6 +139,11 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRefreshingModels = MutableStateFlow(false)
     val isRefreshingModels: StateFlow<Boolean> = _isRefreshingModels.asStateFlow()
 
+    private var liveCallGeneration = 0L
+    private var relistenJob: Job? = null
+    private var activeTurnJob: Job? = null
+    private var consecutiveVoiceErrors = 0
+
     init {
         viewModelScope.launch {
             deviceController.refreshInstalledApps()
@@ -135,13 +164,31 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         seedWelcomeIfEmpty()
+        viewModelScope.launch {
+            // Silently sync latest live models if user already saved API keys
+            val current = settings.value
+            if (brainRepo.isNetworkAvailable()) {
+                if (current.customGeminiApiKey.isNotBlank()) {
+                    refreshGeminiModelsInternal(current.customGeminiApiKey, autoSelectLatest = true)
+                }
+                if (current.groqApiKey.isNotBlank()) {
+                    refreshGroqModelsInternal(current.groqApiKey, autoSelectLatest = true)
+                }
+                if (current.elevenLabsApiKey.isNotBlank()) {
+                    refreshElevenLabsCatalogInternal(current.elevenLabsApiKey, autoSelectLatest = true)
+                }
+            }
+        }
     }
 
     private fun seedWelcomeIfEmpty() {
         viewModelScope.launch {
+            val current = settings.value
+            val useBn = current.languageMode != LanguageMode.ENGLISH
+            val firstName = current.bossName.substringBefore(" ").ifBlank { "রাকিব" }
             val existing = dao.getRecentMessages(1)
             if (existing.isEmpty()) {
-                val greeting = buildBossGreeting(settings.value)
+                val greeting = CheckInScheduler.buildBangladeshTimeCareMessage(firstName, useBn = useBn)
                 dao.insertMessage(
                     ChatMessageEntity(
                         isFromUser = false,
@@ -162,43 +209,176 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startVoiceCapture() {
+    fun startLiveCall() {
+        liveCallGeneration++
+        relistenJob?.cancel()
+        consecutiveVoiceErrors = 0
+        _isLiveCallActive.value = true
+        _isMicMuted.value = false
         voiceManager.clearError()
+        startVoiceCaptureInternal(liveCallGeneration)
+    }
+
+    fun endLiveCall() {
+        liveCallGeneration++
+        relistenJob?.cancel()
+        activeTurnJob?.cancel()
+        consecutiveVoiceErrors = 0
+        _isLiveCallActive.value = false
+        _isMicMuted.value = false
+        _aiTurnState.value = AiTurnState.Idle
+        voiceManager.stopListening()
+        voiceManager.stopSpeaking()
+        voiceManager.clearError()
+    }
+
+    fun toggleLiveMute() {
+        if (!_isLiveCallActive.value) {
+            startLiveCall()
+            return
+        }
+        val nextMuted = !_isMicMuted.value
+        _isMicMuted.value = nextMuted
+        relistenJob?.cancel()
+        if (nextMuted) {
+            voiceManager.stopListening()
+        } else {
+            voiceManager.clearError()
+            startVoiceCaptureInternal(liveCallGeneration)
+        }
+    }
+
+    fun onLiveOrbTapped() {
+        if (!_isLiveCallActive.value) {
+            startLiveCall()
+            return
+        }
+        // Natural human barge-in: tap orb while HUMU is speaking to interrupt & talk immediately
+        if (isSpeaking.value) {
+            relistenJob?.cancel()
+            voiceManager.stopSpeaking()
+            _isMicMuted.value = false
+            startVoiceCaptureInternal(liveCallGeneration)
+            return
+        }
+        if (_isMicMuted.value) {
+            _isMicMuted.value = false
+            startVoiceCaptureInternal(liveCallGeneration)
+            return
+        }
+        if (_aiTurnState.value is AiTurnState.Thinking) {
+            activeTurnJob?.cancel()
+            _aiTurnState.value = AiTurnState.Idle
+            startVoiceCaptureInternal(liveCallGeneration)
+            return
+        }
+        if (!isListening.value) {
+            startVoiceCaptureInternal(liveCallGeneration)
+        }
+    }
+
+    fun startVoiceCapture() {
+        startLiveCall()
+    }
+
+    fun stopVoiceCapture() {
+        relistenJob?.cancel()
+        voiceManager.stopListening()
+    }
+
+    private fun startVoiceCaptureInternal(sessionGen: Long) {
+        if (sessionGen != liveCallGeneration || !_isLiveCallActive.value || _isMicMuted.value) return
         val current = settings.value
         val preferOffline = current.brainEngine == BrainEngine.OFFLINE_LOCAL || !brainRepo.isNetworkAvailable()
         voiceManager.startListening(
             languageMode = current.languageMode,
-            preferOffline = preferOffline
-        ) { transcript ->
-            sendUserMessage(transcript)
+            preferOffline = preferOffline,
+            onError = { errorCode, msg ->
+                handleLiveListeningError(sessionGen, errorCode, msg)
+            },
+            onResult = { transcript ->
+                consecutiveVoiceErrors = 0
+                sendUserMessage(transcript, fromVoice = true)
+            }
+        )
+    }
+
+    private fun handleLiveListeningError(sessionGen: Long, errorCode: Int, msg: String) {
+        if (sessionGen != liveCallGeneration || !_isLiveCallActive.value || _isMicMuted.value) return
+
+        // Fatal errors: pause mic & inform user instead of spinning
+        if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+            errorCode == SpeechRecognizer.ERROR_AUDIO ||
+            errorCode < 0
+        ) {
+            _isMicMuted.value = true
+            voiceManager.setVoiceError(msg)
+            return
+        }
+
+        // Normal silence / no match / busy during live call -> silently re-arm listener
+        val isSilenceOrNoMatch = errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+            errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+            errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+
+        if (isSilenceOrNoMatch) {
+            relistenJob?.cancel()
+            relistenJob = viewModelScope.launch {
+                delay(280L)
+                if (sessionGen == liveCallGeneration &&
+                    _isLiveCallActive.value &&
+                    !_isMicMuted.value &&
+                    !isSpeaking.value &&
+                    _aiTurnState.value !is AiTurnState.Thinking
+                ) {
+                    startVoiceCaptureInternal(sessionGen)
+                }
+            }
+            return
+        }
+
+        consecutiveVoiceErrors++
+        if (consecutiveVoiceErrors <= 4) {
+            relistenJob?.cancel()
+            relistenJob = viewModelScope.launch {
+                delay(650L)
+                if (sessionGen == liveCallGeneration &&
+                    _isLiveCallActive.value &&
+                    !_isMicMuted.value &&
+                    !isSpeaking.value
+                ) {
+                    startVoiceCaptureInternal(sessionGen)
+                }
+            }
+        } else {
+            _isMicMuted.value = true
+            voiceManager.setVoiceError(msg)
         }
     }
 
-    fun stopVoiceCapture() {
-        voiceManager.stopListening()
+    private fun scheduleAutoRelisten(sessionGen: Long, delayMs: Long = 220L) {
+        if (sessionGen != liveCallGeneration || !_isLiveCallActive.value || _isMicMuted.value) return
+        relistenJob?.cancel()
+        relistenJob = viewModelScope.launch {
+            delay(delayMs)
+            if (sessionGen == liveCallGeneration &&
+                _isLiveCallActive.value &&
+                !_isMicMuted.value &&
+                !isSpeaking.value &&
+                _aiTurnState.value !is AiTurnState.Thinking
+            ) {
+                startVoiceCaptureInternal(sessionGen)
+            }
+        }
     }
 
-    fun toggleSpeechOrMic(hasMicPermission: Boolean, requestMic: () -> Unit) {
-        if (isSpeaking.value) {
-            voiceManager.stopSpeaking()
-            return
-        }
-        if (isListening.value) {
-            stopVoiceCapture()
-            return
-        }
-        if (!hasMicPermission) {
-            requestMic()
-            return
-        }
-        startVoiceCapture()
-    }
-
-    fun sendUserMessage(rawText: String) {
+    fun sendUserMessage(rawText: String, fromVoice: Boolean = false) {
         val text = rawText.trim()
         if (text.isEmpty()) return
 
-        viewModelScope.launch {
+        val turnGen = liveCallGeneration
+        activeTurnJob?.cancel()
+        activeTurnJob = viewModelScope.launch {
             _isOnline.value = brainRepo.isNetworkAvailable()
             _aiTurnState.value = AiTurnState.Thinking
 
@@ -211,14 +391,16 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             val currentSettings = settings.value
-            val history = dao.getRecentMessages(12).reversed()
+            val history = dao.getRecentMessages(10).reversed()
+            val memoriesSummary = dao.getRecentMemories(12)
+                .joinToString("; ") { it.fact }
             val screenContext = buildString {
                 val pkg = activePackage.value
-                if (pkg.isNotBlank()) append("Active app package: $pkg. ")
-                val screenText = HumuAccessibilityBridge.serviceOrNull()?.readRichScreenContext(35).orEmpty()
+                if (pkg.isNotBlank()) append("Active app: $pkg. ")
+                val screenText = HumuAccessibilityBridge.serviceOrNull()?.readRichScreenContext(28).orEmpty()
                 if (screenText.isNotBlank()) append("Visible UI: $screenText")
             }
-            val appsSummary = installedApps.value.take(65).joinToString(", ") { it.appName }
+            val appsSummary = installedApps.value.take(55).joinToString(", ") { it.appName }
 
             try {
                 val result = brainRepo.askHumu(
@@ -226,15 +408,22 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                     history = history,
                     settings = currentSettings,
                     screenContext = screenContext,
-                    installedAppsSummary = appsSummary
+                    installedAppsSummary = appsSummary,
+                    memoriesSummary = memoriesSummary,
+                    isVoiceTurn = fromVoice || _isLiveCallActive.value
                 )
 
-                var finalReply = result.reply
-                var actionBadge: String? = null
+                result.memoryToSave?.let { fact ->
+                    dao.insertMemory(AgentMemoryEntity(fact = fact, category = "preference"))
+                }
 
-                result.action?.let { action ->
-                    val exec = executeAction(action)
-                    actionBadge = action.type.replace("_", " ").replaceFirstChar { it.uppercase() }
+                var finalReply = result.reply
+                val badges = mutableListOf<String>()
+
+                // Autonomous multi-step action executor
+                for ((index, action) in result.actions.withIndex()) {
+                    val exec = executeAction(action, currentSettings.languageMode)
+                    badges += action.type.replace("_", " ").replaceFirstChar { it.uppercase() }
                     dao.insertCommandLog(
                         CommandLogEntity(
                             commandType = action.type,
@@ -245,8 +434,16 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                     if (exec.requiresAccessibility) {
                         _needsAccessibilityBanner.value = true
                         finalReply = exec.message
-                    } else if (action.type == "read_screen" || !exec.success) {
+                        break
+                    }
+                    if (action.type in setOf("read_screen", "read_clipboard", "battery_status", "time_date") || !exec.success) {
                         finalReply = exec.message
+                    }
+                    // Wait briefly after navigation/launch before next UI action in a multi-step flow
+                    if (index < result.actions.lastIndex &&
+                        action.type in setOf("open_app", "open_website", "tap_text", "scroll_down", "scroll_up")
+                    ) {
+                        delay(850L)
                     }
                 }
 
@@ -254,30 +451,43 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                     ChatMessageEntity(
                         isFromUser = false,
                         text = finalReply,
-                        actionLabel = actionBadge,
+                        actionLabel = badges.takeIf { it.isNotEmpty() }?.joinToString(" -> "),
                         engineUsed = result.engineLabel
                     )
                 )
                 _aiTurnState.value = AiTurnState.Idle
 
-                if (currentSettings.autoSpeakReplies) {
-                    voiceManager.speak(finalReply, currentSettings.languageMode)
+                if (currentSettings.autoSpeakReplies || (fromVoice && _isLiveCallActive.value)) {
+                    voiceManager.speak(finalReply, currentSettings.languageMode) {
+                        scheduleAutoRelisten(turnGen)
+                    }
+                } else {
+                    scheduleAutoRelisten(turnGen)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI inference error", e)
-                // Graceful fallback to Offline engine only when network/cloud unavailable, otherwise surface transparent error
                 val errMsg = e.localizedMessage ?: "AI request failed."
                 _aiTurnState.value = AiTurnState.Error(errMsg)
+                val spokenErr = if (currentSettings.languageMode != LanguageMode.ENGLISH) {
+                    "বস, কানেক্ট করতে সমস্যা হয়েছে: $errMsg"
+                } else {
+                    "Sorry Boss, connection failed: $errMsg"
+                }
                 dao.insertMessage(
                     ChatMessageEntity(
                         isFromUser = false,
-                        text = "Boss, AI connect korte problem hoyeche: $errMsg",
+                        text = spokenErr,
                         actionLabel = "Error",
                         engineUsed = currentSettings.brainEngine.title
                     )
                 )
+                if (_isLiveCallActive.value && !_isMicMuted.value) {
+                    voiceManager.speak(spokenErr, currentSettings.languageMode) {
+                        scheduleAutoRelisten(turnGen, delayMs = 450L)
+                    }
+                }
             }
         }
     }
@@ -285,7 +495,7 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     fun executeQuickControl(type: String, target: String = "", extra: String = "") {
         viewModelScope.launch {
             val action = HumuAction(type, target, extra)
-            val result = executeAction(action)
+            val result = executeAction(action, settings.value.languageMode)
             dao.insertCommandLog(
                 CommandLogEntity(
                     commandType = type,
@@ -302,7 +512,8 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun executeAction(action: HumuAction): DeviceActionResult {
+    private suspend fun executeAction(action: HumuAction, languageMode: LanguageMode): DeviceActionResult {
+        val useBn = languageMode != LanguageMode.ENGLISH
         return when (action.type) {
             "open_app" -> deviceController.launchAppByName(action.target)
             "open_website" -> deviceController.openWebsite(action.target)
@@ -318,19 +529,52 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
             "volume_unmute" -> deviceController.adjustVolume("unmute")
             "send_sms" -> deviceController.sendMessage(action.target, action.extra, viaWhatsApp = false)
             "send_whatsapp" -> deviceController.sendMessage(action.target, action.extra, viaWhatsApp = true)
+            "send_email" -> deviceController.sendEmail(action.target, "HUMU AI Message", action.extra)
             "dial" -> deviceController.openDialer(action.target)
             "settings_panel" -> deviceController.openSettingsPanel(action.target.ifBlank { "main" })
             "play_song" -> deviceController.playSong(action.target, action.extra)
             "media_control" -> deviceController.dispatchMediaControl(action.extra.ifBlank { "toggle" })
             "search_web" -> deviceController.searchWeb(action.target)
+            "open_maps" -> deviceController.openMaps(action.target, navigate = false)
+            "navigate_maps" -> deviceController.openMaps(action.target, navigate = true)
+            "add_calendar_event" -> deviceController.addCalendarEvent(action.target, action.extra)
+            "copy_clipboard" -> deviceController.copyToClipboard(action.target)
+            "read_clipboard" -> deviceController.readClipboard()
+            "battery_status" -> deviceController.getBatteryStatus(useBn)
+            "time_date" -> deviceController.getTimeDateStatus(useBn)
+            "set_timer" -> {
+                val secs = action.extra.toIntOrNull()
+                    ?: action.target.filter { it.isDigit() }.toIntOrNull()?.times(60)
+                    ?: 60
+                deviceController.setTimer(secs, action.target)
+            }
             "set_alarm" -> {
-                val parts = action.extra.split(":")
-                val hour = parts.getOrNull(0)?.toIntOrNull() ?: 7
-                val min = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                deviceController.setAlarm(hour, min, action.target)
+                val parts = action.extra.split("|")
+                val timeParts = parts.getOrNull(0).orEmpty().split(":")
+                val hour = timeParts.getOrNull(0)?.trim()?.toIntOrNull() ?: 8
+                val min = timeParts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                val dayOffset = parts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceIn(0, 7) ?: 0
+                deviceController.setAlarm(hour, min, action.target, dayOffset)
+            }
+            "remember_fact" -> {
+                val fact = action.target.ifBlank { action.extra }.trim()
+                if (fact.isNotBlank()) {
+                    dao.insertMemory(AgentMemoryEntity(fact = fact, category = "boss_note"))
+                    DeviceActionResult(true, "মনে রেখে দিলাম বস: $fact")
+                } else {
+                    DeviceActionResult(false, "কী মনে রাখতে হবে বুঝতে পারিনি বস।")
+                }
             }
             else -> DeviceActionResult(true, "Done")
         }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch { dao.deleteMemoryById(id) }
+    }
+
+    fun clearMemories() {
+        viewModelScope.launch { dao.clearMemories() }
     }
 
     fun submitBossCheckIn(mood: String, note: String = "") {
@@ -384,23 +628,9 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun buildBossGreeting(s: HumuSettings): String {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val firstName = s.bossName.substringBefore(" ").ifBlank { "Rakib" }
-        return if (s.languageMode == LanguageMode.ENGLISH) {
-            when (hour) {
-                in 5..11 -> "Good morning, $firstName Boss! Have you had breakfast yet? Tap my orb whenever you need me."
-                in 12..16 -> "Good afternoon, $firstName Boss! How is your day going? Remember to stay hydrated."
-                in 17..20 -> "Good evening, $firstName Boss! Need me to check messages, open apps, or chat?"
-                else -> "Hey $firstName Boss, it's getting late! Don't overwork yourself—I'm here if you need anything."
-            }
-        } else {
-            when (hour) {
-                in 5..11 -> "আসসালামু আলাইকুম $firstName বস! শুভ সকাল। সকালের নাস্তা করেছেন তো? আজকে কী কাজ করব বলুন!"
-                in 12..16 -> "শুভ দুপুর $firstName বস! কাজ কেমন চলছে? দুপুরের খাবার আর পানি খেয়েছেন তো?"
-                in 17..20 -> "শুভ সন্ধ্যা $firstName বস! কেমন আছেন? ফোন কন্ট্রোল বা কোনো কথা বলার থাকলে ট্যাপ করে বলুন।"
-                else -> "শুভ রাত্রি $firstName বস! অনেক রাত হয়েছে, নিজের খেয়াল রাখবেন। কোনো দরকার হলে আমাকে বলুন।"
-            }
-        }
+        val useBn = s.languageMode != LanguageMode.ENGLISH
+        return CheckInScheduler.buildBangladeshTimeCareMessage(firstName, useBn = useBn)
     }
 
     fun toggleThemeQuick() {
@@ -436,22 +666,36 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCustomGemini(apiKey: String, model: String) {
         viewModelScope.launch {
+            val prev = settings.value
+            val cleanKey = apiKey.trim()
+            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
+                (cleanKey != prev.customGeminiApiKey.trim() || model.trim() == prev.customGeminiModel.trim())
             val cleanModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
-            prefsRepo.updateCustomGeminiConfig(apiKey, cleanModel)
-            _keyTestStatus.value = "Gemini key saved ($cleanModel)."
-            if (apiKey.isNotBlank()) {
-                refreshGeminiModelsInternal(apiKey)
+            prefsRepo.updateCustomGeminiConfig(cleanKey, cleanModel)
+            if (cleanKey.isNotBlank()) {
+                prefsRepo.updateBrainEngine(BrainEngine.CUSTOM_GEMINI)
+                _keyTestStatus.value = "Gemini connected ($cleanModel) — checking latest model..."
+                refreshGeminiModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
+            } else {
+                _keyTestStatus.value = "Gemini key cleared; using built-in HUMU Cloud."
             }
         }
     }
 
     fun saveGroq(apiKey: String, model: String) {
         viewModelScope.launch {
+            val prev = settings.value
+            val cleanKey = apiKey.trim()
+            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
+                (cleanKey != prev.groqApiKey.trim() || model.trim() == prev.groqModel.trim())
             val cleanModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
-            prefsRepo.updateGroqConfig(apiKey, cleanModel)
-            _keyTestStatus.value = "Groq key(s) saved ($cleanModel)."
-            if (apiKey.isNotBlank()) {
-                refreshGroqModelsInternal(apiKey)
+            prefsRepo.updateGroqConfig(cleanKey, cleanModel)
+            if (cleanKey.isNotBlank()) {
+                prefsRepo.updateBrainEngine(BrainEngine.GROQ_FAST)
+                _keyTestStatus.value = "Groq connected ($cleanModel) — syncing latest model..."
+                refreshGroqModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
+            } else {
+                _keyTestStatus.value = "Groq key cleared."
             }
         }
     }
@@ -462,11 +706,17 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         model: String = settings.value.elevenLabsModel
     ) {
         viewModelScope.launch {
+            val prev = settings.value
+            val cleanKey = apiKey.trim()
+            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
+                (cleanKey != prev.elevenLabsApiKey.trim() || model.trim() == prev.elevenLabsModel.trim())
             val cleanModel = ApiModelUpdater.normalizeElevenLabsModel(model)
-            prefsRepo.updateElevenLabsConfig(apiKey, voiceId, cleanModel)
-            _keyTestStatus.value = "ElevenLabs config saved ($cleanModel)."
-            if (apiKey.isNotBlank()) {
-                refreshElevenLabsCatalogInternal(apiKey)
+            prefsRepo.updateElevenLabsConfig(cleanKey, voiceId, cleanModel)
+            if (cleanKey.isNotBlank()) {
+                _keyTestStatus.value = "ElevenLabs connected ($cleanModel) — syncing latest model..."
+                refreshElevenLabsCatalogInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
+            } else {
+                _keyTestStatus.value = "ElevenLabs disabled; using female device voice."
             }
         }
     }
@@ -479,7 +729,7 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                 _keyTestStatus.value = "Built-in Gemini catalog loaded (${_geminiModels.value.size} models). Add a key to fetch live account models."
                 return@launch
             }
-            refreshGeminiModelsInternal(key)
+            refreshGeminiModelsInternal(key, autoSelectLatest = true)
         }
     }
 
@@ -491,7 +741,7 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                 _keyTestStatus.value = "Latest Groq catalog loaded (${_groqModels.value.size} models). Add a Groq key to sync live."
                 return@launch
             }
-            refreshGroqModelsInternal(key)
+            refreshGroqModelsInternal(key, autoSelectLatest = true)
         }
     }
 
@@ -503,16 +753,22 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
                 _keyTestStatus.value = "Latest ElevenLabs catalog loaded. Add an ElevenLabs key to sync live voices & models."
                 return@launch
             }
-            refreshElevenLabsCatalogInternal(key)
+            refreshElevenLabsCatalogInternal(key, autoSelectLatest = true)
         }
     }
 
-    private suspend fun refreshGeminiModelsInternal(apiKey: String) {
+    private suspend fun refreshGeminiModelsInternal(apiKey: String, autoSelectLatest: Boolean = false) {
         _isRefreshingModels.value = true
         ApiModelUpdater.fetchGeminiModels(apiKey).fold(
             onSuccess = { models ->
                 _geminiModels.value = models
-                _keyTestStatus.value = "Updated ${models.size} live Gemini models!"
+                if (autoSelectLatest && models.isNotEmpty()) {
+                    val latest = ApiModelUpdater.pickLatestGeminiModel(models)
+                    prefsRepo.updateCustomGeminiConfig(apiKey.trim(), latest)
+                    _keyTestStatus.value = "Auto-connected latest Gemini model: $latest (${models.size} available)"
+                } else {
+                    _keyTestStatus.value = "Updated ${models.size} live Gemini models!"
+                }
             },
             onFailure = { err ->
                 _keyTestStatus.value = "Gemini model update failed: ${err.localizedMessage ?: "Error"}"
@@ -521,12 +777,18 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         _isRefreshingModels.value = false
     }
 
-    private suspend fun refreshGroqModelsInternal(apiKeysCsv: String) {
+    private suspend fun refreshGroqModelsInternal(apiKeysCsv: String, autoSelectLatest: Boolean = false) {
         _isRefreshingModels.value = true
         ApiModelUpdater.fetchGroqModels(apiKeysCsv).fold(
             onSuccess = { models ->
                 _groqModels.value = models
-                _keyTestStatus.value = "Updated ${models.size} live Groq models!"
+                if (autoSelectLatest && models.isNotEmpty()) {
+                    val latest = ApiModelUpdater.pickLatestGroqModel(models)
+                    prefsRepo.updateGroqConfig(apiKeysCsv.trim(), latest)
+                    _keyTestStatus.value = "Auto-connected latest Groq model: $latest (${models.size} available)"
+                } else {
+                    _keyTestStatus.value = "Updated ${models.size} live Groq models!"
+                }
             },
             onFailure = { err ->
                 _keyTestStatus.value = "Groq model update failed: ${err.localizedMessage ?: "Error"}"
@@ -535,13 +797,22 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         _isRefreshingModels.value = false
     }
 
-    private suspend fun refreshElevenLabsCatalogInternal(apiKey: String) {
+    private suspend fun refreshElevenLabsCatalogInternal(apiKey: String, autoSelectLatest: Boolean = false) {
         _isRefreshingModels.value = true
         ApiModelUpdater.fetchElevenLabsCatalog(apiKey).fold(
             onSuccess = { (models, voices) ->
                 _elevenLabsModels.value = models
                 _elevenRemoteVoices.value = voices
-                _keyTestStatus.value = "Updated ${models.size} ElevenLabs models & ${voices.size} voices!"
+                if (autoSelectLatest && models.isNotEmpty()) {
+                    val latest = ApiModelUpdater.pickLatestElevenLabsModel(models)
+                    prefsRepo.updateElevenLabsModelOnly(latest)
+                    if (settings.value.elevenLabsVoiceId.isBlank() && voices.isNotEmpty()) {
+                        prefsRepo.updateElevenLabsVoiceOnly(voices.first().voiceId)
+                    }
+                    _keyTestStatus.value = "Auto-connected latest ElevenLabs model: $latest (${voices.size} female voices)"
+                } else {
+                    _keyTestStatus.value = "Updated ${models.size} ElevenLabs models & ${voices.size} voices!"
+                }
             },
             onFailure = { err ->
                 _keyTestStatus.value = "ElevenLabs update failed: ${err.localizedMessage ?: "Error"}"
@@ -593,22 +864,41 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testApiKey(engine: BrainEngine, apiKey: String, model: String) {
+        val providerKey = when (engine) {
+            BrainEngine.GROQ_FAST -> "GROQ"
+            else -> "GEMINI"
+        }
         viewModelScope.launch {
-            _keyTestStatus.value = "Testing connection..."
-            val res = brainRepo.testCustomKey(engine, apiKey, model)
-            res.fold(
-                onSuccess = { okMsg ->
-                    _keyTestStatus.value = okMsg
-                    when (engine) {
-                        BrainEngine.CUSTOM_GEMINI -> refreshGeminiModelsInternal(apiKey)
-                        BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(apiKey)
-                        else -> Unit
-                    }
-                },
-                onFailure = {
-                    _keyTestStatus.value = "Test failed: ${it.localizedMessage ?: "Error"}"
+            _testingProvider.value = providerKey
+            _keyTestStatus.value = "Testing $providerKey connection..."
+            val result = when (engine) {
+                BrainEngine.GROQ_FAST -> brainRepo.testGroqKeys(apiKey, model)
+                else -> brainRepo.testCustomGeminiKey(apiKey, model)
+            }
+            _providerTestResults.update { it + (providerKey to result) }
+            _keyTestStatus.value = result.message
+            _testingProvider.value = null
+
+            if (result.success) {
+                when {
+                    engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(apiKey)
+                    apiKey.isNotBlank() -> refreshGeminiModelsInternal(apiKey)
                 }
-            )
+            }
+        }
+    }
+
+    fun testElevenLabsKey(apiKey: String) {
+        viewModelScope.launch {
+            _testingProvider.value = "ELEVENLABS"
+            _keyTestStatus.value = "Testing ElevenLabs connection..."
+            val result = brainRepo.testElevenLabsKey(apiKey)
+            _providerTestResults.update { it + ("ELEVENLABS" to result) }
+            _keyTestStatus.value = result.message
+            _testingProvider.value = null
+            if (result.success && apiKey.isNotBlank()) {
+                refreshElevenLabsCatalogInternal(apiKey)
+            }
         }
     }
 

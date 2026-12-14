@@ -26,34 +26,43 @@ class CheckInReceiver : BroadcastReceiver() {
             if (!granted) return
         }
 
-        val prompts = listOf(
-            "কেমন আছেন রাকিব বস? আজকে সময়মতো খাওয়া-দাওয়া করেছেন তো?",
-            "হ্যালো বস! কাজের ফাঁকে একটু পানি খেয়ে নিন। আমি হুমু সাথেই আছি।",
-            "রাকিব বস, সব ঠিকঠাক চলছে তো? কিছু দরকার হলে আমাকে বলুন!"
-        )
-        val body = prompts[(System.currentTimeMillis() % prompts.size).toInt()]
+        val isTaskReminder = intent?.getBooleanExtra(CheckInScheduler.EXTRA_IS_TASK_REMINDER, false) == true
+        val taskLabel = intent?.getStringExtra(CheckInScheduler.EXTRA_TASK_LABEL).orEmpty()
+
+        val title = if (isTaskReminder) {
+            "HUMU AI • রিমাইন্ডার"
+        } else {
+            "HUMU AI • রাকিব বসের খোঁজখবর"
+        }
+
+        val body = if (isTaskReminder) {
+            "বস রাকিব, এখন আপনার '$taskLabel'-এর সময় হয়েছে!"
+        } else {
+            CheckInScheduler.buildBangladeshTimeCareMessage(bossFirstName = "রাকিব", useBn = true)
+        }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_START_VOICE, true)
         }
+        val reqId = if (isTaskReminder) (System.currentTimeMillis() % 10000).toInt() + 4500 else 4402
         val pendingIntent = PendingIntent.getActivity(
             context,
-            4402,
+            reqId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(context, CheckInScheduler.CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle("HUMU AI • রাকিব বসের খোঁজখবর")
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
-        NotificationManagerCompat.from(context).notify(4403, notification)
+        NotificationManagerCompat.from(context).notify(if (isTaskReminder) reqId else 4403, notification)
     }
 }

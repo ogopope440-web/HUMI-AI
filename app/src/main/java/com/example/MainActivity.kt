@@ -137,9 +137,13 @@ fun HumuMainShell(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
+    val agentMemories by viewModel.agentMemories.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val isLiveCallActive by viewModel.isLiveCallActive.collectAsStateWithLifecycle()
+    val isMicMuted by viewModel.isMicMuted.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val activeSpokenText by viewModel.activeSpokenText.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
     val aiTurnState by viewModel.aiTurnState.collectAsStateWithLifecycle()
@@ -148,6 +152,8 @@ fun HumuMainShell(
     val isAccessibilityConnected by viewModel.isAccessibilityConnected.collectAsStateWithLifecycle()
     val isTorchOn by viewModel.isTorchOn.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val testingProvider by viewModel.testingProvider.collectAsStateWithLifecycle()
+    val providerTestResults by viewModel.providerTestResults.collectAsStateWithLifecycle()
     val keyTestStatus by viewModel.keyTestStatus.collectAsStateWithLifecycle()
     val geminiModels by viewModel.geminiModels.collectAsStateWithLifecycle()
     val groqModels by viewModel.groqModels.collectAsStateWithLifecycle()
@@ -159,13 +165,34 @@ fun HumuMainShell(
     var showLiveOrbScreen by remember { mutableStateOf(false) }
     val useBn = settings.languageMode != LanguageMode.ENGLISH
 
+    fun checkPhonePermissionsGranted(): Boolean {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasContacts = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        return hasMic && hasContacts
+    }
+
+    var hasPhonePermissions by remember { mutableStateOf(checkPhonePermissionsGranted()) }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasPhonePermissions = checkPhonePermissionsGranted()
         if (granted) {
             showLiveOrbScreen = true
-            viewModel.startVoiceCapture()
+            viewModel.startLiveCall()
         }
+    }
+
+    val allPhonePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        hasPhonePermissions = checkPhonePermissionsGranted()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -173,6 +200,7 @@ fun HumuMainShell(
     ) { _ -> }
 
     LaunchedEffect(Unit) {
+        hasPhonePermissions = checkPhonePermissionsGranted()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -189,7 +217,7 @@ fun HumuMainShell(
             ) == PackageManager.PERMISSION_GRANTED
             if (hasMic) {
                 showLiveOrbScreen = true
-                viewModel.startVoiceCapture()
+                viewModel.startLiveCall()
             }
         }
     }
@@ -203,7 +231,7 @@ fun HumuMainShell(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (hasMic) {
-                viewModel.startVoiceCapture()
+                viewModel.startLiveCall()
             } else {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
@@ -214,6 +242,7 @@ fun HumuMainShell(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                hasPhonePermissions = checkPhonePermissionsGranted()
                 viewModel.refreshConnectivityAndAccessibility()
                 viewModel.refreshInstalledApps()
             }
@@ -233,7 +262,9 @@ fun HumuMainShell(
         ) == PackageManager.PERMISSION_GRANTED
         if (hasMic) {
             showLiveOrbScreen = true
-            viewModel.toggleSpeechOrMic(hasMicPermission = true) {}
+            if (!isLiveCallActive) {
+                viewModel.startLiveCall()
+            }
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -279,17 +310,28 @@ fun HumuMainShell(
                         when (currentTab) {
                             HumuTab.HOME -> HomeScreen(
                                 settings = settings,
-                                latestAssistantMessage = messages.lastOrNull { !it.isFromUser },
+                                isLiveCallActive = isLiveCallActive,
                                 isListening = isListening,
                                 isSpeaking = isSpeaking,
+                                activeSpokenText = activeSpokenText,
                                 partialTranscript = partialTranscript,
                                 rmsLevel = rmsLevel,
                                 aiTurnState = aiTurnState,
                                 voiceError = voiceError,
                                 isAccessibilityConnected = isAccessibilityConnected,
+                                hasPhonePermissions = hasPhonePermissions,
                                 isOnline = isOnline,
-                                bossGreeting = viewModel.buildBossGreeting(settings),
                                 onTapOrb = openVoiceOrbAndListen,
+                                onRequestPhonePermissions = {
+                                    val perms = buildList {
+                                        add(Manifest.permission.RECORD_AUDIO)
+                                        add(Manifest.permission.READ_CONTACTS)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            add(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }.toTypedArray()
+                                    allPhonePermissionsLauncher.launch(perms)
+                                },
                                 onSendCommand = viewModel::sendUserMessage,
                                 onBossCheckIn = { mood -> viewModel.submitBossCheckIn(mood) },
                                 onToggleTheme = viewModel::toggleThemeQuick,
@@ -315,14 +357,17 @@ fun HumuMainShell(
                                 settings = settings,
                                 messages = messages,
                                 commandLogs = commandLogs,
+                                agentMemories = agentMemories,
                                 isAccessibilityConnected = isAccessibilityConnected,
                                 onOpenChatTab = { currentTab = HumuTab.CHAT },
+                                onDeleteMemory = viewModel::deleteMemory,
                                 onClearHistory = viewModel::clearChatHistory,
                                 modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
                             )
                             HumuTab.SETTINGS -> SettingsScreen(
                                 settings = settings,
                                 savedChatsCount = messages.size,
+                                savedMemoriesCount = agentMemories.size,
                                 isAccessibilityConnected = isAccessibilityConnected,
                                 availableVoices = availableVoices,
                                 geminiModels = geminiModels,
@@ -330,6 +375,8 @@ fun HumuMainShell(
                                 elevenLabsModels = elevenLabsModels,
                                 elevenRemoteVoices = elevenRemoteVoices,
                                 isRefreshingModels = isRefreshingModels,
+                                testingProvider = testingProvider,
+                                providerTestResults = providerTestResults,
                                 keyTestStatus = keyTestStatus,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetLanguageMode = viewModel::setLanguageMode,
@@ -348,11 +395,13 @@ fun HumuMainShell(
                                 onRefreshDeviceVoices = viewModel::refreshDeviceVoices,
                                 onPreviewSpecificVoice = viewModel::previewSpecificVoice,
                                 onTestApiKey = viewModel::testApiKey,
+                                onTestElevenLabsKey = viewModel::testElevenLabsKey,
                                 onClearKeyStatus = viewModel::clearKeyTestStatus,
                                 onUpdateVoice = viewModel::updateVoiceSettings,
                                 onPreviewVoice = viewModel::previewFemaleVoice,
                                 onUpdateBossProfile = viewModel::updateBossProfile,
                                 onClearChatHistory = viewModel::clearChatHistory,
+                                onClearMemories = viewModel::clearMemories,
                                 onOpenControlsTab = { HumuAccessibilityBridge.openAccessibilitySettings(context) },
                                 modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
                             )
@@ -364,6 +413,7 @@ fun HumuMainShell(
                     HumuFloatingBottomBar(
                         currentTab = currentTab,
                         useBn = useBn,
+                        isLiveCallActive = isLiveCallActive,
                         onSelectTab = { currentTab = it },
                         onCenterOrbClick = openVoiceOrbAndListen,
                         modifier = Modifier.align(Alignment.BottomCenter)
@@ -380,17 +430,19 @@ fun HumuMainShell(
         ) {
             VoiceOrbScreen(
                 settings = settings,
+                isLiveCallActive = isLiveCallActive,
+                isMicMuted = isMicMuted,
                 isListening = isListening,
                 isSpeaking = isSpeaking,
                 partialTranscript = partialTranscript,
                 latestReply = messages.lastOrNull { !it.isFromUser }?.text.orEmpty(),
                 rmsLevel = rmsLevel,
                 aiTurnState = aiTurnState,
-                onTapOrb = openVoiceOrbAndListen,
-                onMuteToggle = openVoiceOrbAndListen,
+                voiceError = voiceError,
+                onTapOrb = viewModel::onLiveOrbTapped,
+                onMuteToggle = viewModel::toggleLiveMute,
                 onEndSession = {
-                    viewModel.stopVoiceCapture()
-                    viewModel.voiceManager.stopSpeaking()
+                    viewModel.endLiveCall()
                     showLiveOrbScreen = false
                 },
                 onMinimize = { showLiveOrbScreen = false }

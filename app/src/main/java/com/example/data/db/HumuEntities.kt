@@ -30,3 +30,12 @@ data class CommandLogEntity(
     val succeeded: Boolean,
     val timestamp: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "agent_memories")
+data class AgentMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fact: String,
+    val category: String = "general",
+    val timestamp: Long = System.currentTimeMillis()
+)
+

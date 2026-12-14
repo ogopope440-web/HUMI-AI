@@ -44,6 +44,7 @@ import com.example.ui.theme.OrbGoldRing
 fun HumuFloatingBottomBar(
     currentTab: HumuTab,
     useBn: Boolean,
+    isLiveCallActive: Boolean = false,
     onSelectTab: (HumuTab) -> Unit,
     onCenterOrbClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -101,12 +102,13 @@ fun HumuFloatingBottomBar(
         }
 
         // Center Docked Glowing 3D Orb
+        val orbRingColor = if (isLiveCallActive) Color(0xFF28E09B) else OrbGoldRing
         Box(
             modifier = Modifier
                 .offset(y = (-14).dp)
                 .size(72.dp)
                 .clip(CircleShape)
-                .border(2.5.dp, OrbGoldRing, CircleShape)
+                .border(2.5.dp, orbRingColor, CircleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(bounded = true),

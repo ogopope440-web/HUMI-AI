@@ -31,4 +31,19 @@ interface HumuDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCommandLog(log: CommandLogEntity): Long
+
+    @Query("SELECT * FROM agent_memories ORDER BY timestamp DESC LIMIT 40")
+    fun observeMemories(): Flow<List<AgentMemoryEntity>>
+
+    @Query("SELECT * FROM agent_memories ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentMemories(limit: Int = 20): List<AgentMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMemory(memory: AgentMemoryEntity): Long
+
+    @Query("DELETE FROM agent_memories WHERE id = :id")
+    suspend fun deleteMemoryById(id: Long)
+
+    @Query("DELETE FROM agent_memories")
+    suspend fun clearMemories()
 }

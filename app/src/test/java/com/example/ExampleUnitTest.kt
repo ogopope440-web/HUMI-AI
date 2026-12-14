@@ -74,6 +74,85 @@ class ExampleUnitTest {
     )
     assertEquals("type_text", typeRes?.action?.type)
     assertEquals("আমি আসছি", typeRes?.action?.target)
+
+    val timerRes = OfflineCommandEngine.tryHandleLocally(
+      input = "5 minute er timer set koro",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("set_timer", timerRes?.action?.type)
+    assertEquals("300", timerRes?.action?.extra)
+
+    val batteryRes = OfflineCommandEngine.tryHandleLocally(
+      input = "ফোনের চার্জ কত",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("battery_status", batteryRes?.action?.type)
+
+    val clipRes = OfflineCommandEngine.tryHandleLocally(
+      input = "read clipboard",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.ENGLISH,
+      forceConversationalFallback = false
+    )
+    assertEquals("read_clipboard", clipRes?.action?.type)
+
+    val flashRes = OfflineCommandEngine.tryHandleLocally(
+      input = "flash jalaw",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("torch_on", flashRes?.action?.type)
+
+    val dataRes = OfflineCommandEngine.tryHandleLocally(
+      input = "mobile data on",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("settings_panel", dataRes?.action?.type)
+    assertEquals("data", dataRes?.action?.target)
+
+    val btRes = OfflineCommandEngine.tryHandleLocally(
+      input = "ব্লুটুথ চালু করো",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("settings_panel", btRes?.action?.type)
+    assertEquals("bluetooth", btRes?.action?.target)
+
+    val locRes = OfflineCommandEngine.tryHandleLocally(
+      input = "location on",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("settings_panel", locRes?.action?.type)
+    assertEquals("location", locRes?.action?.target)
+
+    val ytSongRes = OfflineCommandEngine.tryHandleLocally(
+      input = "play Kesariya on YouTube",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("play_song", ytSongRes?.action?.type)
+    assertEquals("Kesariya", ytSongRes?.action?.target)
+    assertEquals("youtube", ytSongRes?.action?.extra)
+
+    val mapNavRes = OfflineCommandEngine.tryHandleLocally(
+      input = "Mirpur 10 map e connect koro",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("navigate_maps", mapNavRes?.action?.type)
+    assertEquals("Mirpur 10", mapNavRes?.action?.target)
   }
 
   @Test
@@ -149,5 +228,45 @@ class ExampleUnitTest {
     val elevenParsed = ApiModelUpdater.parseElevenLabsModelsJson(elevenModelsJson)
     assertEquals(2, elevenParsed.size)
     assertEquals("eleven_multilingual_v2", elevenParsed.first().id)
+
+    assertEquals("gemini-3-flash-preview", ApiModelUpdater.pickLatestGeminiModel(geminiParsed))
+    assertEquals(
+      "meta-llama/llama-4-scout-17b-16e-instruct",
+      ApiModelUpdater.pickLatestGroqModel(groqParsed)
+    )
+    assertEquals("eleven_flash_v2_5", ApiModelUpdater.pickLatestElevenLabsModel(elevenParsed))
+  }
+
+  @Test
+  fun offlineEngineParsesNaturalBengaliAlarmAndTasks() {
+    val tomorrowNoonRes = OfflineCommandEngine.tryHandleLocally(
+      input = "একটা এলার্ম সেট করো কাল দুপুর ২টায় অফিসের মিটিং",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("set_alarm", tomorrowNoonRes?.action?.type)
+    assertEquals("14:0|1", tomorrowNoonRes?.action?.extra)
+    assertTrue(tomorrowNoonRes?.action?.target?.contains("অফিসের মিটিং") == true)
+
+    val todayMorningRes = OfflineCommandEngine.tryHandleLocally(
+      input = "আজকে সকাল ৮টায় আমার পড়ার কাজ এলাম সেট করো",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("set_alarm", todayMorningRes?.action?.type)
+    assertEquals("8:0|0", todayMorningRes?.action?.extra)
+    assertTrue(todayMorningRes?.action?.target?.contains("পড়ার") == true)
+
+    val banglishDefaultHourRes = OfflineCommandEngine.tryHandleLocally(
+      input = "ekta alam set koro kal sokal e amr bank kaj",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals("set_alarm", banglishDefaultHourRes?.action?.type)
+    assertEquals("8:0|1", banglishDefaultHourRes?.action?.extra)
+    assertTrue(banglishDefaultHourRes?.action?.target?.contains("bank") == true)
   }
 }

@@ -100,6 +100,68 @@ object ApiModelUpdater {
         return modelId.trim().ifBlank { DEFAULT_ELEVENLABS_MODEL }
     }
 
+    fun pickLatestGeminiModel(models: List<ApiModelOption>): String {
+        val chatModels = models.filter { opt ->
+            val id = opt.id.lowercase()
+            "tts" !in id &&
+                "image" !in id &&
+                "robotics" !in id &&
+                "computer-use" !in id &&
+                "deep-research" !in id &&
+                "gemma" !in id
+        }.ifEmpty { models }
+
+        return chatModels.maxByOrNull { opt ->
+            val id = opt.id.lowercase()
+            when {
+                id.startsWith("gemini-4") && ("flash" in id || "hydrogen" in id) -> 100
+                id.startsWith("gemini-4") -> 95
+                id.startsWith("gemini-3") && "flash" in id && "lite" !in id -> 90
+                id.startsWith("gemini-3") && "lite" !in id -> 85
+                id == "gemini-2.5-flash" -> 80
+                id.startsWith("gemini-2.5") && "flash" in id && "lite" !in id -> 78
+                id.startsWith("gemini-2.5") && "pro" in id -> 74
+                id.startsWith("gemini-2.5") -> 70
+                "flash" in id -> 60
+                else -> 40
+            }
+        }?.id ?: DEFAULT_GEMINI_MODEL
+    }
+
+    fun pickLatestGroqModel(models: List<ApiModelOption>): String {
+        val chatModels = models.filter { opt ->
+            val id = opt.id.lowercase()
+            "guard" !in id && "whisper" !in id && "tts" !in id && "safeguard" !in id
+        }.ifEmpty { models }
+
+        return chatModels.maxByOrNull { opt ->
+            val id = opt.id.lowercase()
+            when {
+                "llama-4-maverick" in id -> 100
+                "llama-4-scout" in id -> 95
+                "llama-4" in id -> 90
+                id == "llama-3.3-70b-versatile" -> 85
+                "qwen3" in id -> 80
+                "gpt-oss-120b" in id -> 76
+                "70b" in id -> 70
+                else -> 45
+            }
+        }?.id ?: DEFAULT_GROQ_MODEL
+    }
+
+    fun pickLatestElevenLabsModel(models: List<ApiModelOption>): String {
+        return models.maxByOrNull { opt ->
+            val id = opt.id.lowercase()
+            when {
+                id == "eleven_v3" -> 100
+                id == "eleven_flash_v2_5" -> 90
+                id == "eleven_multilingual_v2" -> 85
+                id == "eleven_turbo_v2_5" -> 80
+                else -> 40
+            }
+        }?.id ?: DEFAULT_ELEVENLABS_MODEL
+    }
+
     suspend fun fetchGeminiModels(apiKey: String): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanKey = apiKey.trim()

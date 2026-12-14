@@ -20,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.TouchApp
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.data.db.AgentMemoryEntity
 import com.example.data.db.ChatMessageEntity
 import com.example.data.db.CommandLogEntity
 import com.example.data.prefs.HumuSettings
@@ -53,8 +56,10 @@ fun HistoryScreen(
     settings: HumuSettings,
     messages: List<ChatMessageEntity>,
     commandLogs: List<CommandLogEntity>,
+    agentMemories: List<AgentMemoryEntity>,
     isAccessibilityConnected: Boolean,
     onOpenChatTab: () -> Unit,
+    onDeleteMemory: (Long) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -185,6 +190,52 @@ fun HistoryScreen(
                                     text = "${log.commandType.replace('_', ' ')} • ${timeFormatter.format(Date(log.timestamp))}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (agentMemories.isNotEmpty()) {
+                item {
+                    SettingsSectionHeader(
+                        title = if (useBn) "হুমু যা মনে রেখেছে" else "AGENT MEMORY",
+                        rightCaption = "${agentMemories.size} saved"
+                    )
+                }
+                items(agentMemories.take(10), key = { "mem_${it.id}" }) { mem ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = mem.fact,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onDeleteMemory(mem.id) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Forget memory",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }

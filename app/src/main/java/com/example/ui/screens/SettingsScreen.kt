@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.ai.ElevenRemoteVoice
 import com.example.data.prefs.BrainEngine
@@ -64,6 +65,7 @@ private enum class SettingsDestination {
 fun SettingsScreen(
     settings: HumuSettings,
     savedChatsCount: Int,
+    savedMemoriesCount: Int,
     isAccessibilityConnected: Boolean,
     availableVoices: List<VoiceOption>,
     geminiModels: List<ApiModelOption>,
@@ -71,6 +73,8 @@ fun SettingsScreen(
     elevenLabsModels: List<ApiModelOption>,
     elevenRemoteVoices: List<ElevenRemoteVoice>,
     isRefreshingModels: Boolean,
+    testingProvider: String?,
+    providerTestResults: Map<String, ApiKeyTestResult>,
     keyTestStatus: String?,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetLanguageMode: (LanguageMode) -> Unit,
@@ -89,11 +93,13 @@ fun SettingsScreen(
     onRefreshDeviceVoices: () -> Unit,
     onPreviewSpecificVoice: (String, Float, Float) -> Unit,
     onTestApiKey: (BrainEngine, String, String) -> Unit,
+    onTestElevenLabsKey: (String) -> Unit,
     onClearKeyStatus: () -> Unit,
     onUpdateVoice: (Float, Float, Float, String, Boolean, Boolean) -> Unit,
     onPreviewVoice: () -> Unit,
     onUpdateBossProfile: (String, Boolean) -> Unit,
     onClearChatHistory: () -> Unit,
+    onClearMemories: () -> Unit,
     onOpenControlsTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -112,6 +118,8 @@ fun SettingsScreen(
                 groqModels = groqModels,
                 elevenLabsModels = elevenLabsModels,
                 isRefreshingModels = isRefreshingModels,
+                testingProvider = testingProvider,
+                providerTestResults = providerTestResults,
                 keyTestStatus = keyTestStatus,
                 onBack = { destination = SettingsDestination.HUB },
                 onSetBrainEngine = onSetBrainEngine,
@@ -122,6 +130,7 @@ fun SettingsScreen(
                 onRefreshGroqModels = onRefreshGroqModels,
                 onRefreshElevenLabsCatalog = onRefreshElevenLabsCatalog,
                 onTestApiKey = onTestApiKey,
+                onTestElevenLabsKey = onTestElevenLabsKey,
                 onClearKeyStatus = onClearKeyStatus,
                 modifier = modifier
             )
@@ -211,7 +220,7 @@ fun SettingsScreen(
                         SettingsRowItem(
                             icon = Icons.AutoMirrored.Rounded.Chat,
                             title = "Chats & memory",
-                            subtitle = "$savedChatsCount saved messages • Boss: ${settings.bossName}",
+                            subtitle = "$savedChatsCount chats • $savedMemoriesCount agent memories",
                             tag = "settings_memory_row",
                             onClick = { showMemoryDialog = true }
                         )
@@ -355,6 +364,15 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Clear Saved Chat History ($savedChatsCount)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onClearMemories()
+                            showMemoryDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Clear Agent Memories ($savedMemoriesCount)")
                     }
                 }
             },
