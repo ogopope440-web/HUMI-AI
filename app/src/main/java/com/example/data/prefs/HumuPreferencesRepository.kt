@@ -124,7 +124,7 @@ data class HumuSettings(
     val geminiVoiceName: String = GeminiFemaleVoice.ZEPHYR.voiceId,
     val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
     val ttsPitch: Float = 1.18f,
-    val ttsRate: Float = 1.08f,
+    val ttsRate: Float = 0.95f,
     val voiceVolume: Float = 0.92f,
     val selectedVoiceName: String = "",
     val autoSpeakReplies: Boolean = true,
@@ -157,6 +157,7 @@ class HumuPreferencesRepository(private val context: Context) {
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak")
         val AUTO_LISTEN = booleanPreferencesKey("auto_listen")
         val CHECKIN_REMINDERS = booleanPreferencesKey("checkin_reminders")
+        val SPEED_95_MIGRATED = booleanPreferencesKey("speed_95_migrated")
     }
 
     val settingsFlow: Flow<HumuSettings> = context.dataStore.data.map { prefs ->
@@ -181,7 +182,15 @@ class HumuPreferencesRepository(private val context: Context) {
             geminiVoiceName = prefs[Keys.GEMINI_VOICE_NAME] ?: GeminiFemaleVoice.ZEPHYR.voiceId,
             geminiVoiceModel = prefs[Keys.GEMINI_VOICE_MODEL] ?: GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.18f,
-            ttsRate = prefs[Keys.TTS_RATE] ?: 1.08f,
+            ttsRate = run {
+                val stored = prefs[Keys.TTS_RATE]
+                val migrated = prefs[Keys.SPEED_95_MIGRATED] == true
+                when {
+                    stored == null -> 0.95f
+                    !migrated && kotlin.math.abs(stored - 1.08f) < 0.01f -> 0.95f
+                    else -> stored
+                }
+            },
             voiceVolume = prefs[Keys.VOICE_VOLUME] ?: 0.92f,
             selectedVoiceName = prefs[Keys.SELECTED_VOICE] ?: "",
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK] ?: true,
@@ -265,6 +274,7 @@ class HumuPreferencesRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.TTS_PITCH] = pitch.coerceIn(0.75f, 1.5f)
             it[Keys.TTS_RATE] = rate.coerceIn(0.75f, 1.6f)
+            it[Keys.SPEED_95_MIGRATED] = true
             it[Keys.VOICE_VOLUME] = volume.coerceIn(0.1f, 1.0f)
             it[Keys.SELECTED_VOICE] = voiceName
             it[Keys.AUTO_SPEAK] = autoSpeak

@@ -42,9 +42,11 @@ object OfflineCommandEngine {
         val firstName = bossName.substringBefore(" ").ifBlank { "Rakib" }
         val useBn = languageMode != LanguageMode.ENGLISH
 
+        val isQuestion = isInformationalQuestion(lower)
+
         // 0. Quick Status Queries (Battery, Time/Date, Clipboard) — instant local response
         when {
-            matchesAny(lower, "battery", "charge koto", "চার্জ কত", "ব্যাটারি") -> {
+            matchesAny(lower, "battery", "charge koto", "চার্জ কত", "ব্যাটারি") && (!isQuestion || lower.contains("কত") || lower.contains("status") || lower.contains("koto")) -> {
                 return HumuBrainResult(
                     reply = if (useBn) "ব্যাটারি দেখে বলছি বস..." else "Checking your battery now, $firstName.",
                     action = HumuAction("battery_status"),
@@ -69,14 +71,14 @@ object OfflineCommandEngine {
 
         // 1. Scroll & Gesture Controls
         when {
-            matchesAny(lower, "scroll down", "niche scroll", "niche jao", "নিচে যাও", "স্ক্রল ডাউন", "নিচে স্ক্রল") -> {
+            matchesAny(lower, "scroll down", "niche scroll", "niche jao", "নিচে যাও", "স্ক্রল ডাউন", "নিচে স্ক্রল", "নিচে নামো", "নিচে নামাও") -> {
                 return HumuBrainResult(
                     reply = if (useBn) "জি বস, নিচে স্ক্রল করে দিলাম।" else "Scrolling down for you, $firstName.",
                     action = HumuAction("scroll_down"),
                     engineLabel = "Instant Agent"
                 )
             }
-            matchesAny(lower, "scroll up", "upore scroll", "upore jao", "উপরে যাও", "স্ক্রল আপ", "উপরে স্ক্রল") -> {
+            matchesAny(lower, "scroll up", "upore scroll", "upore jao", "উপরে যাও", "স্ক্রল আপ", "উপরে স্ক্রল", "উপরে ওঠো", "উপরে উঠো") -> {
                 return HumuBrainResult(
                     reply = if (useBn) "জি বস, উপরে স্ক্রল করেছি।" else "Scrolling up, $firstName.",
                     action = HumuAction("scroll_up"),
@@ -129,21 +131,21 @@ object OfflineCommandEngine {
                     engineLabel = "Instant Agent"
                 )
             }
-            matchesAny(lower, "take screenshot", "screenshot nao", "স্ক্রিনশট নাও", "স্ক্রিনশট") -> {
+            !isQuestion && matchesAny(lower, "take screenshot", "screenshot nao", "স্ক্রিনশট নাও", "স্ক্রিনশট তুলো") -> {
                 return HumuBrainResult(
                     reply = if (useBn) "স্ক্রিনশট নিচ্ছি বস!" else "Taking a screenshot now.",
                     action = HumuAction("screenshot"),
                     engineLabel = "Instant Agent"
                 )
             }
-            matchesAny(lower, "read screen", "read this screen", "screen poro", "ki ache screen", "স্ক্রিন পড়ো", "পড়ে শোনাও", "স্ক্রিনে কি আছে", "স্ক্রিনে কী আছে") -> {
+            matchesAny(lower, "read screen", "read this screen", "screen poro", "ki ache screen", "স্ক্রিন পড়ো", "পড়ে শোনাও", "স্ক্রিনে কি আছে", "স্ক্রিনে কী আছে", "স্ক্রিন দেখো") -> {
                 return HumuBrainResult(
                     reply = if (useBn) "দেখছি স্ক্রিনে কী আছে..." else "Reading what's on your screen...",
                     action = HumuAction("read_screen"),
                     engineLabel = "Instant Agent"
                 )
             }
-            matchesAny(lower, "lock screen", "phone lock", "ফোন লক করো") -> {
+            !isQuestion && matchesAny(lower, "lock screen", "phone lock koro", "ফোন লক করো", "স্ক্রিন লক করো") -> {
                 return HumuBrainResult(
                     reply = if (useBn) "ফোন লক করে দিচ্ছি।" else "Locking the screen.",
                     action = HumuAction("lock_screen"),
@@ -152,108 +154,115 @@ object OfflineCommandEngine {
             }
         }
 
-        // 3. Hardware & System Controls
-        when {
-            matchesAny(
-                lower,
-                "flashlight off", "torch off", "light off", "flash off", "flash bondho", "flash nibhao",
-                "টর্চ অফ", "লাইট বন্ধ", "ফ্ল্যাশলাইট অফ", "ফ্ল্যাশ অফ", "ফ্ল্যাশ বন্ধ", "ফ্ল্যাশ নিভাও"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "ফ্ল্যাশলাইট বন্ধ করে দিয়েছি বস।" else "Flashlight turned off.",
-                    action = HumuAction("torch_off"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(
-                lower,
-                "flashlight on", "torch on", "light on", "flash jalao", "flash jalaw", "flash jala", "flash on",
-                "flashlight", "টর্চ অন", "লাইট জ্বালাও", "ফ্ল্যাশলাইট অন", "ফ্ল্যাশ জ্বালাও", "ফ্ল্যাশ অন", "ফ্ল্যাশলাইট জ্বালাও"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "ফ্ল্যাশলাইট জ্বালিয়ে দিয়েছি বস।" else "Flashlight turned on.",
-                    action = HumuAction("torch_on"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(lower, "volume up", "sound baraw", "ভলিউম বাড়াও", "সাউন্ড বাড়াও") -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "সাউন্ড বাড়িয়ে দিলাম।" else "Volume increased.",
-                    action = HumuAction("volume_up"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(lower, "volume down", "sound komaw", "ভলিউম কমাও", "সাউন্ড কমাও") -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "সাউন্ড কমিয়ে দিলাম।" else "Volume lowered.",
-                    action = HumuAction("volume_down"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(lower, "mute phone", "silent koro", "মিউট করো", "সাইলেন্ট করো") -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "ফোন মিউট করে দিয়েছি।" else "Phone muted.",
-                    action = HumuAction("volume_mute"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(lower, "unmute", "আনমিউট") -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "সাউন্ড আনমিউট করে দিয়েছি।" else "Phone unmuted.",
-                    action = HumuAction("volume_unmute"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(
-                lower,
-                "mobile data", "data on", "data off", "data chalu", "data bondho", "internet on", "net on",
-                "ডাটা অন", "ডাটা চালু", "ডাটা অফ", "ডাটা বন্ধ", "মোবাইল ডাটা", "ইন্টারনেট অন", "নেট চালু"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "মোবাইল ডাটা ও ইন্টারনেট কন্ট্রোল প্যানেল খুলে দিলাম বস।" else "Opening Mobile Data & Internet panel.",
-                    action = HumuAction("settings_panel", "data"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(lower, "hotspot", "হটস্পট") -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "হটস্পট সেটিংস খুলে দিচ্ছি বস।" else "Opening Hotspot settings.",
-                    action = HumuAction("settings_panel", "hotspot"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(
-                lower,
-                "open wifi", "wifi setting", "wifi on", "wifi off", "wifi chalu", "wifi bondho",
-                "ওয়াইফাই সেটিং", "ওয়াইফাই অন", "ওয়াইফাই চালু", "ওয়াইফাই অফ", "ওয়াইফাই বন্ধ", "ওয়াইফাই"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "ওয়াইফাই কন্ট্রোল প্যানেল খুলে দিলাম বস।" else "Opening Wi-Fi panel.",
-                    action = HumuAction("settings_panel", "wifi"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(
-                lower,
-                "open bluetooth", "bluetooth setting", "bluetooth on", "bluetooth off", "bluetooth chalu", "bluetooth bondho",
-                "ব্লুটুথ সেটিং", "ব্লুটুথ অন", "ব্লুটুথ চালু", "ব্লুটুথ অফ", "ব্লুটুথ বন্ধ", "ব্লুটুথ"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "ব্লুটুথ সেটিংস খুলে দিচ্ছি বস।" else "Opening Bluetooth settings.",
-                    action = HumuAction("settings_panel", "bluetooth"),
-                    engineLabel = "Instant Agent"
-                )
-            }
-            matchesAny(
-                lower,
-                "location on", "location off", "gps on", "gps off", "open location", "location setting",
-                "লোকেশন অন", "লোকেশন চালু", "লোকেশন অফ", "জিপিএস অন", "লোকেশন সেটিং"
-            ) -> {
-                return HumuBrainResult(
-                    reply = if (useBn) "লোকেশন ও জিপিএস সেটিংস খুলে দিচ্ছি বস।" else "Opening Location settings.",
-                    action = HumuAction("settings_panel", "location"),
-                    engineLabel = "Instant Agent"
-                )
+        // 3. Hardware & System Controls (guarded against informational questions)
+        val hasToggleOrOpenVerb = matchesAny(
+            lower,
+            "on", "off", "open", "turn", "chalu", "bondho", "jalao", "jalaw", "jala", "nibhao", "setting", "panel",
+            "অন", "অফ", "চালু", "বন্ধ", "জ্বালাও", "নিভাও", "খোলো", "খুলো", "সেটিং"
+        )
+        if (!isQuestion || hasToggleOrOpenVerb) {
+            when {
+                matchesAny(
+                    lower,
+                    "flashlight off", "torch off", "light off", "flash off", "flash bondho", "flash nibhao",
+                    "টর্চ অফ", "লাইট বন্ধ", "ফ্ল্যাশলাইট অফ", "ফ্ল্যাশ অফ", "ফ্ল্যাশ বন্ধ", "ফ্ল্যাশ নিভাও"
+                ) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "ফ্ল্যাশলাইট বন্ধ করে দিয়েছি বস।" else "Flashlight turned off.",
+                        action = HumuAction("torch_off"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                matchesAny(
+                    lower,
+                    "flashlight on", "torch on", "light on", "flash jalao", "flash jalaw", "flash jala", "flash on",
+                    "টর্চ অন", "লাইট জ্বালাও", "ফ্ল্যাশলাইট অন", "ফ্ল্যাশ জ্বালাও", "ফ্ল্যাশ অন", "ফ্ল্যাশলাইট জ্বালাও"
+                ) || (!isQuestion && lower in setOf("flashlight", "ফ্ল্যাশলাইট")) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "ফ্ল্যাশলাইট জ্বালিয়ে দিয়েছি বস।" else "Flashlight turned on.",
+                        action = HumuAction("torch_on"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                matchesAny(lower, "volume up", "sound baraw", "ভলিউম বাড়াও", "সাউন্ড বাড়াও") -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "সাউন্ড বাড়িয়ে দিলাম।" else "Volume increased.",
+                        action = HumuAction("volume_up"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                matchesAny(lower, "volume down", "sound komaw", "ভলিউম কমাও", "সাউন্ড কমাও") -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "সাউন্ড কমিয়ে দিলাম।" else "Volume lowered.",
+                        action = HumuAction("volume_down"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                matchesAny(lower, "mute phone", "silent koro", "মিউট করো", "সাইলেন্ট করো") -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "ফোন মিউট করে দিয়েছি।" else "Phone muted.",
+                        action = HumuAction("volume_mute"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                matchesAny(lower, "unmute", "আনমিউট") -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "সাউন্ড আনমিউট করে দিয়েছি।" else "Phone unmuted.",
+                        action = HumuAction("volume_unmute"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                !isQuestion && matchesAny(
+                    lower,
+                    "mobile data on", "mobile data off", "data on", "data off", "data chalu", "data bondho", "internet on", "net on",
+                    "ডাটা অন", "ডাটা চালু", "ডাটা অফ", "ডাটা বন্ধ", "মোবাইল ডাটা অন", "মোবাইল ডাটা অফ", "ইন্টারনেট অন", "নেট চালু"
+                ) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "মোবাইল ডাটা ও ইন্টারনেট কন্ট্রোল প্যানেল খুলে দিলাম বস।" else "Opening Mobile Data & Internet panel.",
+                        action = HumuAction("settings_panel", "data"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                !isQuestion && matchesAny(lower, "hotspot on", "hotspot off", "open hotspot", "হটস্পট অন", "হটস্পট চালু", "হটস্পট অফ") -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "হটস্পট সেটিংস খুলে দিচ্ছি বস।" else "Opening Hotspot settings.",
+                        action = HumuAction("settings_panel", "hotspot"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                !isQuestion && matchesAny(
+                    lower,
+                    "open wifi", "wifi setting", "wifi on", "wifi off", "wifi chalu", "wifi bondho",
+                    "ওয়াইফাই সেটিং", "ওয়াইফাই অন", "ওয়াইফাই চালু", "ওয়াইফাই অফ", "ওয়াইফাই বন্ধ"
+                ) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "ওয়াইফাই কন্ট্রোল প্যানেল খুলে দিলাম বস।" else "Opening Wi-Fi panel.",
+                        action = HumuAction("settings_panel", "wifi"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                !isQuestion && matchesAny(
+                    lower,
+                    "open bluetooth", "bluetooth setting", "bluetooth on", "bluetooth off", "bluetooth chalu", "bluetooth bondho",
+                    "ব্লুটুথ সেটিং", "ব্লুটুথ অন", "ব্লুটুথ চালু", "ব্লুটুথ অফ", "ব্লুটুথ বন্ধ"
+                ) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "ব্লুটুথ সেটিংস খুলে দিচ্ছি বস।" else "Opening Bluetooth settings.",
+                        action = HumuAction("settings_panel", "bluetooth"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
+                !isQuestion && matchesAny(
+                    lower,
+                    "location on", "location off", "gps on", "gps off", "open location", "location setting",
+                    "লোকেশন অন", "লোকেশন চালু", "লোকেশন অফ", "জিপিএস অন", "লোকেশন সেটিং"
+                ) -> {
+                    return HumuBrainResult(
+                        reply = if (useBn) "লোকেশন ও জিপিএস সেটিংস খুলে দিচ্ছি বস।" else "Opening Location settings.",
+                        action = HumuAction("settings_panel", "location"),
+                        engineLabel = "Instant Agent"
+                    )
+                }
             }
         }
 
@@ -678,6 +687,12 @@ object OfflineCommandEngine {
 
     private fun extractSongToPlay(text: String): Pair<String, String>? {
         val lower = text.lowercase()
+        val hasPlayIntent = matchesAny(lower, "play", "chalao", "chalaw", "চালাও", "বাজাও", "শোনাও", "listen")
+        // Do NOT hijack conversational questions like "এই গানের নাম কি?" or "তুমি কি গান পারো?"
+        if (isInformationalQuestion(lower) && !hasPlayIntent) {
+            return null
+        }
+
         val hasYoutube = lower.contains("youtube") || lower.contains("ইউটিউব")
         val hasSpotify = lower.contains("spotify") || lower.contains("স্পটিফাই")
         val preferredApp = when {
@@ -687,20 +702,15 @@ object OfflineCommandEngine {
             else -> ""
         }
 
-        val hasPlayIntent = lower.contains("play") ||
-            lower.contains("chalao") ||
-            lower.contains("chalaw") ||
-            lower.contains("চালাও") ||
-            lower.contains("বাজাও")
-        val hasSongKeyword = lower.contains("song") ||
-            lower.contains("music") ||
-            lower.contains("gaan") ||
-            lower.contains("gan") ||
-            lower.contains("গান")
+        val hasSongKeyword = matchesAny(lower, "song", "music", "gaan", "gan", "গান")
 
-        if (!hasPlayIntent && !hasSongKeyword) return null
+        if (!hasPlayIntent || (!hasSongKeyword && !hasYoutube && !hasSpotify)) {
+            if (!(hasSongKeyword && matchesAny(lower, "play", "chalao", "chalaw", "চালাও", "বাজাও", "শোনাও"))) {
+                return null
+            }
+        }
 
-        if (lower in setOf("play song", "play music", "গান চালাও", "একটা গান চালাও", "youtube e gaan chalao", "youtube song play koro")) {
+        if (lower in setOf("play song", "play music", "গান চালাও", "একটা গান চালাও", "গান শোনাও", "youtube e gaan chalao", "youtube song play koro")) {
             return "" to preferredApp
         }
 
@@ -708,7 +718,7 @@ object OfflineCommandEngine {
             .replace(Regex("(?i)\\b(on|in|from|at)?\\s*(youtube music|yt music|youtube|spotify)\\b"), " ")
             .replace(Regex("(ইউটিউবে|ইউটিউব এ|স্পটিফাইতে)"), " ")
             .replace(Regex("(?i)\\b(play|song|music|gaan|gan|chalao|chalaw|koro|please|ekta)\\b"), " ")
-            .replace(Regex("(একটা|গান|চালাও|বাজাও|করে|দাও)"), " ")
+            .replace(Regex("(একটা|গান|চালাও|বাজাও|শোনাও|করে|দাও)"), " ")
             .replace(Regex("(?i)^[\\s,:;-]+|[\\s,:;-]+$"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -721,24 +731,13 @@ object OfflineCommandEngine {
 
     private fun extractMapsQuery(text: String): Pair<String, Boolean>? {
         val lower = text.lowercase()
-        val mentionsMap = lower.contains("map") ||
-            lower.contains("maps") ||
-            lower.contains("ম্যাপ") ||
-            lower.contains("rasta") ||
-            lower.contains("রাস্তা") ||
-            lower.contains("navigate") ||
-            lower.contains("direction")
+        val mentionsMap = matchesAny(lower, "map", "maps", "ম্যাপ", "ম্যাপে", "navigate", "direction", "গুগল ম্যাপ") ||
+            (matchesAny(lower, "rasta", "রাস্তা") && matchesAny(lower, "connect", "dekhao", "dekhaw", "দেখাও", "কানেক্ট", "নিয়ে যাও", "ম্যাপ"))
         if (!mentionsMap) return null
 
-        // Ignore plain "location on/setting" already handled above
-        val isNav = lower.contains("connect") ||
-            lower.contains("navigate") ||
-            lower.contains("direction") ||
-            lower.contains("rasta") ||
-            lower.contains("রাস্তা") ||
-            lower.contains("route") ||
-            lower.contains("কানেক্ট") ||
-            lower.contains("নিয়ে যাও")
+        val isNav = matchesAny(lower, "connect", "navigate", "direction", "rasta", "রাস্তা", "route", "কানেক্ট", "নিয়ে যাও")
+        val hasOpenIntent = matchesAny(lower, "open", "show", "dekhao", "dekhaw", "দেখাও", "খোলো", "খুলো", "connect", "navigate", "কানেক্ট", "নিয়ে যাও")
+        if (isInformationalQuestion(lower) && !hasOpenIntent) return null
 
         val cleaned = text
             .replace(Regex("(?i)\\b(google maps|google map|maps|map|location|connect|navigate|directions|direction|route|rasta|dekhao|dekhaw|koro|open|show|in|on|to|for|at|e|er|te)\\b"), " ")
@@ -772,6 +771,25 @@ object OfflineCommandEngine {
         return null
     }
 
-    private fun matchesAny(text: String, vararg phrases: String): Boolean =
-        phrases.any { text.contains(it) }
+    private fun isInformationalQuestion(lower: String): Boolean {
+        if (lower.contains("?")) return true
+        val questionWords = listOf(
+            "কেন", "কিভাবে", "কীভাবে", "কখন", "কোথায়", "কী ", " কি ", "কেমন", "বলো তো", "মানে কি", "মানে কী",
+            "কোনটা", "কতটুকু", "কারণ", "keno", "kivabe", "kibhabe", "kokhon", "kothay",
+            "what ", "why ", "how ", "who ", "when ", "where ", "which ", "explain", "tell me about", "meaning"
+        )
+        return questionWords.any { lower.contains(it) || lower.startsWith(it.trim()) }
+    }
+
+    private fun matchesAny(text: String, vararg phrases: String): Boolean {
+        return phrases.any { phrase ->
+            val isShortAscii = phrase.all { it.code < 128 } && !phrase.contains(' ')
+            if (isShortAscii) {
+                Regex("(?i)(?:^|\\s|[,.:;!?])${Regex.escape(phrase)}(?=$|\\s|[,.:;!?])")
+                    .containsMatchIn(text)
+            } else {
+                text.contains(phrase)
+            }
+        }
+    }
 }

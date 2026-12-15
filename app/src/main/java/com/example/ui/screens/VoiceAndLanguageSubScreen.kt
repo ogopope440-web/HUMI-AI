@@ -249,7 +249,7 @@ fun VoiceAndLanguageSubScreen(
                         SettingsRowItem(
                             icon = Icons.Rounded.Speed,
                             title = "Speech speed",
-                            subtitle = "${String.format("%.2f", settings.ttsRate)}x",
+                            subtitle = "${(settings.ttsRate * 100).toInt()}% (${String.format("%.2f", settings.ttsRate)}x)",
                             onClick = { showSpeedVolumeDialog = true }
                         )
                         SettingsRowDivider()
@@ -973,7 +973,7 @@ fun VoiceAndLanguageSubScreen(
                     }
                     Text("Female Pitch: ${String.format("%.2f", pitch)}")
                     Slider(value = pitch, onValueChange = { pitch = it }, valueRange = 0.85f..1.40f)
-                    Text("Speech Speed: ${String.format("%.2f", rate)}x")
+                    Text("Speech Speed: ${(rate * 100).toInt()}% (${String.format("%.2f", rate)}x)")
                     Slider(value = rate, onValueChange = { rate = it }, valueRange = 0.80f..1.50f)
                     Text("Voice Volume: ${(volume * 100).toInt()}%")
                     Slider(value = volume, onValueChange = { volume = it }, valueRange = 0.2f..1.0f)

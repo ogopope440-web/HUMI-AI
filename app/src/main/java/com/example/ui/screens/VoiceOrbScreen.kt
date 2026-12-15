@@ -56,6 +56,7 @@ fun VoiceOrbScreen(
     isMicMuted: Boolean,
     isListening: Boolean,
     isSpeaking: Boolean,
+    isAccessibilityConnected: Boolean,
     partialTranscript: String,
     latestReply: String,
     rmsLevel: Float,
@@ -65,6 +66,7 @@ fun VoiceOrbScreen(
     onMuteToggle: () -> Unit,
     onEndSession: () -> Unit,
     onMinimize: () -> Unit,
+    onOpenAccessibility: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onMinimize() }
@@ -249,6 +251,25 @@ fun VoiceOrbScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
+
+                if (!isAccessibilityConnected) {
+                    Surface(
+                        onClick = onOpenAccessibility,
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF1E224A)
+                    ) {
+                        Text(
+                            text = if (useBn) {
+                                "অন্য অ্যাপে গোল ডট ও স্ক্রিন কন্ট্রোল চালু করুন →"
+                            } else {
+                                "Enable Floating Dot & Screen Control →"
+                            },
+                            color = Color(0xFF47F5B8),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             }
 
             // Bottom 3-Button Controls: Mute / End / Minimize

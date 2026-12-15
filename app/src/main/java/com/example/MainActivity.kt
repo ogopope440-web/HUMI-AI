@@ -242,10 +242,20 @@ fun HumuMainShell(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasPhonePermissions = checkPhonePermissionsGranted()
-                viewModel.refreshConnectivityAndAccessibility()
-                viewModel.refreshInstalledApps()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    viewModel.setAppInForeground(true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setAppInForeground(true)
+                    hasPhonePermissions = checkPhonePermissionsGranted()
+                    viewModel.refreshConnectivityAndAccessibility()
+                    viewModel.refreshInstalledApps()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.setAppInForeground(false)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -439,6 +449,7 @@ fun HumuMainShell(
                 isMicMuted = isMicMuted,
                 isListening = isListening,
                 isSpeaking = isSpeaking,
+                isAccessibilityConnected = isAccessibilityConnected,
                 partialTranscript = partialTranscript,
                 latestReply = messages.lastOrNull { !it.isFromUser }?.text.orEmpty(),
                 rmsLevel = rmsLevel,
@@ -450,7 +461,13 @@ fun HumuMainShell(
                     viewModel.endLiveCall()
                     showLiveOrbScreen = false
                 },
-                onMinimize = { showLiveOrbScreen = false }
+                onMinimize = {
+                    showLiveOrbScreen = false
+                    if (isLiveCallActive && isAccessibilityConnected) {
+                        (context as? ComponentActivity)?.moveTaskToBack(true)
+                    }
+                },
+                onOpenAccessibility = { HumuAccessibilityBridge.openAccessibilitySettings(context) }
             )
         }
     }

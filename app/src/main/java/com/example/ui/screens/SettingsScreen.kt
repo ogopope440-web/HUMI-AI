@@ -220,7 +220,7 @@ fun SettingsScreen(
                         SettingsRowItem(
                             icon = Icons.Rounded.RecordVoiceOver,
                             title = "Voice & language",
-                            subtitle = "Female • ${settings.languageMode.label.substringBefore(" ")} • ${String.format("%.2f", settings.ttsRate)}x",
+                            subtitle = "Female • ${settings.languageMode.label.substringBefore(" ")} • ${(settings.ttsRate * 100).toInt()}%",
                             tag = "settings_voice_row",
                             onClick = { destination = SettingsDestination.VOICE_LANGUAGE }
                         )

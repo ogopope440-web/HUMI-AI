@@ -548,7 +548,7 @@ fun HomeScreen(
                                 Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
                             label = {
-                                Text(if (useBn) "স্ক্রিন কন্ট্রোল চালু করুন" else "Enable Screen Access")
+                                Text(if (useBn) "ব্যাকগ্রাউন্ড ডট ও স্ক্রিন কন্ট্রোল চালু করুন" else "Enable Floating Dot & Screen Control")
                             },
                             modifier = Modifier.testTag("accessibility_status_chip")
                         )

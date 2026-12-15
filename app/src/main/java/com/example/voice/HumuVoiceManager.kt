@@ -117,7 +117,7 @@ class HumuVoiceManager(private val context: Context) {
     private var onErrorCallback: ((Int, String) -> Unit)? = null
 
     private var currentPitch = 1.18f
-    private var currentRate = 1.08f
+    private var currentRate = 0.95f
     private var currentVolume = 0.92f
     private var currentLanguageMode = LanguageMode.BENGALI
     private var preferredVoiceName = ""
@@ -825,8 +825,9 @@ class HumuVoiceManager(private val context: Context) {
                         override fun onResults(results: Bundle?) {
                             _isListening.value = false
                             _rmsLevel.value = 0f
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val best = matches?.firstOrNull()?.trim().orEmpty()
+                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                            val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                            val best = selectBestRecognitionMatch(matches, scores, languageMode)
                             _partialTranscript.value = best
                             if (best.isNotEmpty()) {
                                 onFinalResultCallback?.invoke(best)
@@ -852,12 +853,13 @@ class HumuVoiceManager(private val context: Context) {
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageMode.speechLocale)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageMode.speechLocale)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    // Snappy end-of-speech thresholds so HUMU responds like a live human call
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                    // Balanced crisp end-of-speech thresholds: catches full Bengali sentences without slow lag
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 450L)
                     if (preferOffline) {
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     }
@@ -891,6 +893,28 @@ class HumuVoiceManager(private val context: Context) {
 
     fun setVoiceError(message: String?) {
         _voiceError.value = message
+    }
+
+    private fun selectBestRecognitionMatch(
+        matches: List<String>,
+        scores: FloatArray?,
+        languageMode: LanguageMode
+    ): String {
+        val cleaned = matches.mapIndexedNotNull { idx, raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) null else idx to trimmed
+        }
+        if (cleaned.isEmpty()) return ""
+        if (languageMode == LanguageMode.BENGALI) {
+            val topScore = scores?.getOrNull(cleaned.first().first) ?: 1.0f
+            val bnCandidate = cleaned.firstOrNull { (idx, candidate) ->
+                val hasBn = candidate.any { it in '\u0980'..'\u09FF' }
+                val score = scores?.getOrNull(idx) ?: topScore
+                hasBn && (score < 0f || score >= topScore - 0.15f)
+            }
+            if (bnCandidate != null) return bnCandidate.second
+        }
+        return cleaned.first().second
     }
 
     fun release() {

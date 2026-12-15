@@ -316,4 +316,52 @@ class ExampleUnitTest {
     assertEquals(com.example.data.prefs.PersonalityMode.FRIENDLY, com.example.data.prefs.PersonalityMode.fromStored("BESTIE"))
     assertEquals(com.example.data.prefs.PersonalityMode.GF_MODE, com.example.data.prefs.PersonalityMode.fromStored("GF_MODE"))
   }
+
+  @Test
+  fun brainJsonParserAndQuestionGuardsWorkCorrectly() {
+    // Default speech speed must be 95% (0.95f)
+    assertEquals(0.95f, com.example.data.prefs.HumuSettings().ttsRate, 0.001f)
+
+    // Markdown fenced JSON parses cleanly
+    val fenced = """
+      ```json
+      {"reply":"হ্যালো বস, ইউটিউব খুলে দিয়েছি!","actionType":"open_app","actionTarget":"YouTube","actionExtra":""}
+      ```
+    """.trimIndent()
+    val fencedParsed = com.example.ai.BrainJsonParser.parse(fenced, "Groq")
+    assertEquals("হ্যালো বস, ইউটিউব খুলে দিয়েছি!", fencedParsed.reply)
+    assertEquals("open_app", fencedParsed.action?.type)
+    assertEquals("YouTube", fencedParsed.action?.target)
+
+    // Plain conversational response when Groq retries without response_format recovers cleanly
+    val plain = "ভালো আছি রাকিব বস! আপনি দুপুরের খাবার খেয়েছেন তো?"
+    val plainParsed = com.example.ai.BrainJsonParser.parse(plain, "Groq Fallback")
+    assertEquals(plain, plainParsed.reply)
+    assertTrue(plainParsed.actions.isEmpty())
+
+    // Informational questions must NOT be hijacked into wrong device actions
+    val songQuestion = OfflineCommandEngine.tryHandleLocally(
+      input = "এই গানের নাম কি?",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals(null, songQuestion)
+
+    val wifiQuestion = OfflineCommandEngine.tryHandleLocally(
+      input = "আজকে ওয়াইফাই কেন এতো স্লো?",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals(null, wifiQuestion)
+
+    val roadQuestion = OfflineCommandEngine.tryHandleLocally(
+      input = "রাস্তায় আজকে জ্যাম কেন?",
+      bossName = "Rakib Mahmud",
+      languageMode = LanguageMode.BENGALI,
+      forceConversationalFallback = false
+    )
+    assertEquals(null, roadQuestion)
+  }
 }

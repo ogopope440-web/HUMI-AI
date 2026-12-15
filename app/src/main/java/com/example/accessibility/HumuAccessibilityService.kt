@@ -9,13 +9,22 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.agent.HumuLiveAgentRuntime
+import com.example.overlay.FloatingDotOverlayController
 
 class HumuAccessibilityService : AccessibilityService() {
+
+    private var overlayController: FloatingDotOverlayController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         HumuAccessibilityBridge.attach(this)
-        Log.d(TAG, "HUMU Accessibility Service connected")
+        val runtime = HumuLiveAgentRuntime.getInstance(applicationContext)
+        overlayController?.destroy()
+        overlayController = FloatingDotOverlayController(this, runtime).apply {
+            startObserving()
+        }
+        Log.d(TAG, "HUMU Accessibility Service connected with background dot overlay")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -30,6 +39,8 @@ class HumuAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        overlayController?.destroy()
+        overlayController = null
         HumuAccessibilityBridge.detach()
         super.onDestroy()
     }
@@ -42,11 +53,11 @@ class HumuAccessibilityService : AccessibilityService() {
         val path = Path()
         when (direction) {
             ScrollDirection.DOWN -> {
-                path.moveTo(w * 0.5f, h * 0.74f)
-                path.lineTo(w * 0.5f, h * 0.25f)
+                path.moveTo(w * 0.5f, h * 0.75f)
+                path.lineTo(w * 0.5f, h * 0.24f)
             }
             ScrollDirection.UP -> {
-                path.moveTo(w * 0.5f, h * 0.28f)
+                path.moveTo(w * 0.5f, h * 0.26f)
                 path.lineTo(w * 0.5f, h * 0.76f)
             }
             ScrollDirection.RIGHT -> {
@@ -60,7 +71,7 @@ class HumuAccessibilityService : AccessibilityService() {
         }
 
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 320L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 260L))
             .build()
         val dispatched = dispatchGesture(gesture, null, null)
         if (dispatched) {
@@ -74,7 +85,9 @@ class HumuAccessibilityService : AccessibilityService() {
         val normalized = query.trim().lowercase()
         if (normalized.isEmpty()) return false
 
-        val matchedNode = findBestNodeByText(root, normalized) ?: return false
+        val matchedNode = findBestNodeByText(root, normalized, preferClickable = true)
+            ?: findBestNodeByText(root, normalized, preferClickable = false)
+            ?: return false
         val clicked = clickNodeOrParent(matchedNode)
         if (clicked) {
             HumuAccessibilityBridge.updateActionStatus("Tapped '$query'")
@@ -119,9 +132,9 @@ class HumuAccessibilityService : AccessibilityService() {
                     )
                 }
                 if (!submitted) {
-                    val sendBtn = findBestNodeByText(root, "send")
-                        ?: findBestNodeByText(root, "go")
-                        ?: findBestNodeByText(root, "search")
+                    val sendBtn = findBestNodeByText(root, "send", preferClickable = true)
+                        ?: findBestNodeByText(root, "go", preferClickable = true)
+                        ?: findBestNodeByText(root, "search", preferClickable = true)
                     if (sendBtn != null) {
                         clickNodeOrParent(sendBtn)
                     }
@@ -190,18 +203,34 @@ class HumuAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findBestNodeByText(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+    private fun findBestNodeByText(
+        node: AccessibilityNodeInfo,
+        query: String,
+        preferClickable: Boolean
+    ): AccessibilityNodeInfo? {
         val text = node.text?.toString()?.lowercase().orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-        if (text == query || desc == query || text.contains(query) || desc.contains(query)) {
+        val matches = text == query || desc == query || text.contains(query) || desc.contains(query)
+        if (matches && (!preferClickable || node.isClickable || hasClickableAncestor(node))) {
             return node
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val match = findBestNodeByText(child, query)
+            val match = findBestNodeByText(child, query, preferClickable)
             if (match != null) return match
         }
         return null
+    }
+
+    private fun hasClickableAncestor(node: AccessibilityNodeInfo): Boolean {
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < 4) {
+            if (parent.isClickable) return true
+            parent = parent.parent
+            depth++
+        }
+        return false
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
