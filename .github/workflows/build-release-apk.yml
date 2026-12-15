@@ -81,6 +81,10 @@ jobs:
             $GRADLE_CMD assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk release-apk/HUMU-AI.apk
           fi
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
+            "$BUILD_TOOLS/apksigner" verify --verbose release-apk/HUMU-AI.apk
+          fi
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
