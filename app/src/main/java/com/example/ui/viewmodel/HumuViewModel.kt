@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.agent.HumuLiveAgentRuntime
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
-import com.example.ai.ElevenRemoteVoice
 import com.example.data.db.AgentMemoryEntity
 import com.example.data.db.ChatMessageEntity
 import com.example.data.db.CheckInEntity
@@ -89,8 +88,6 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     val isOnline: StateFlow<Boolean> = runtime.isOnline
     val geminiModels: StateFlow<List<ApiModelOption>> = runtime.geminiModels
     val groqModels: StateFlow<List<ApiModelOption>> = runtime.groqModels
-    val elevenLabsModels: StateFlow<List<ApiModelOption>> = runtime.elevenLabsModels
-    val elevenRemoteVoices: StateFlow<List<ElevenRemoteVoice>> = runtime.elevenRemoteVoices
     val isRefreshingModels: StateFlow<Boolean> = runtime.isRefreshingModels
 
     fun setAppInForeground(inForeground: Boolean) = runtime.setAppInForeground(inForeground)
@@ -139,18 +136,9 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveGroq(apiKey: String, model: String) = runtime.saveGroq(apiKey, model)
 
-    fun saveElevenLabs(apiKey: String, voiceId: String, model: String = settings.value.elevenLabsModel) =
-        runtime.saveElevenLabs(apiKey, voiceId, model)
-
     fun refreshGeminiModels(apiKeyOverride: String? = null) = runtime.refreshGeminiModels(apiKeyOverride)
 
     fun refreshGroqModels(apiKeyOverride: String? = null) = runtime.refreshGroqModels(apiKeyOverride)
-
-    fun refreshElevenLabsCatalog(apiKeyOverride: String? = null) = runtime.refreshElevenLabsCatalog(apiKeyOverride)
-
-    fun setElevenLabsVoice(voiceId: String) = runtime.setElevenLabsVoice(voiceId)
-
-    fun setElevenLabsModel(modelId: String) = runtime.setElevenLabsModel(modelId)
 
     fun setGeminiVoice(voiceId: String) = runtime.setGeminiVoice(voiceId)
 
@@ -170,8 +158,6 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testApiKey(engine: BrainEngine, apiKey: String, model: String) =
         runtime.testApiKey(engine, apiKey, model)
-
-    fun testElevenLabsKey(apiKey: String) = runtime.testElevenLabsKey(apiKey)
 
     fun clearKeyTestStatus() = runtime.clearKeyTestStatus()
 

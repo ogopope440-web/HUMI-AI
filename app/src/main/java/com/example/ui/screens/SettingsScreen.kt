@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import com.example.accessibility.HumuAccessibilityBridge
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
-import com.example.ai.ElevenRemoteVoice
 import com.example.data.prefs.BrainEngine
 import com.example.data.prefs.FemaleVoicePreset
 import com.example.data.prefs.HumuSettings
@@ -70,8 +69,6 @@ fun SettingsScreen(
     availableVoices: List<VoiceOption>,
     geminiModels: List<ApiModelOption>,
     groqModels: List<ApiModelOption>,
-    elevenLabsModels: List<ApiModelOption>,
-    elevenRemoteVoices: List<ElevenRemoteVoice>,
     isRefreshingModels: Boolean,
     testingProvider: String?,
     providerTestResults: Map<String, ApiKeyTestResult>,
@@ -84,12 +81,8 @@ fun SettingsScreen(
     onSetResponseStyle: (ResponseStyle) -> Unit,
     onSaveCustomGemini: (String, String) -> Unit,
     onSaveGroq: (String, String) -> Unit,
-    onSaveElevenLabs: (String, String, String) -> Unit,
     onRefreshGeminiModels: (String) -> Unit,
     onRefreshGroqModels: (String) -> Unit,
-    onRefreshElevenLabsCatalog: (String) -> Unit,
-    onSetElevenLabsVoice: (String) -> Unit,
-    onSetElevenLabsModel: (String) -> Unit,
     onSetGeminiVoice: (String) -> Unit,
     onSetGeminiVoiceModel: (String) -> Unit,
     onPreviewGeminiVoice: (String) -> Unit,
@@ -97,7 +90,6 @@ fun SettingsScreen(
     onRefreshDeviceVoices: () -> Unit,
     onPreviewSpecificVoice: (String, Float, Float) -> Unit,
     onTestApiKey: (BrainEngine, String, String) -> Unit,
-    onTestElevenLabsKey: (String) -> Unit,
     onClearKeyStatus: () -> Unit,
     onUpdateVoice: (Float, Float, Float, String, Boolean, Boolean) -> Unit,
     onPreviewVoice: () -> Unit,
@@ -120,7 +112,6 @@ fun SettingsScreen(
                 settings = settings,
                 geminiModels = geminiModels,
                 groqModels = groqModels,
-                elevenLabsModels = elevenLabsModels,
                 isRefreshingModels = isRefreshingModels,
                 testingProvider = testingProvider,
                 providerTestResults = providerTestResults,
@@ -129,12 +120,9 @@ fun SettingsScreen(
                 onSetBrainEngine = onSetBrainEngine,
                 onSaveCustomGemini = onSaveCustomGemini,
                 onSaveGroq = onSaveGroq,
-                onSaveElevenLabs = onSaveElevenLabs,
                 onRefreshGeminiModels = onRefreshGeminiModels,
                 onRefreshGroqModels = onRefreshGroqModels,
-                onRefreshElevenLabsCatalog = onRefreshElevenLabsCatalog,
                 onTestApiKey = onTestApiKey,
-                onTestElevenLabsKey = onTestElevenLabsKey,
                 onClearKeyStatus = onClearKeyStatus,
                 modifier = modifier
             )
@@ -144,22 +132,16 @@ fun SettingsScreen(
             VoiceAndLanguageSubScreen(
                 settings = settings,
                 availableVoices = availableVoices,
-                elevenLabsModels = elevenLabsModels,
-                elevenRemoteVoices = elevenRemoteVoices,
-                isRefreshingModels = isRefreshingModels,
                 activeVoiceStatus = activeVoiceStatus,
                 onBack = { destination = SettingsDestination.HUB },
                 onSetPersonality = onSetPersonality,
                 onSetLanguage = onSetLanguageMode,
                 onSetResponseStyle = onSetResponseStyle,
-                onSetElevenLabsVoice = onSetElevenLabsVoice,
-                onSetElevenLabsModel = onSetElevenLabsModel,
                 onSetGeminiVoice = onSetGeminiVoice,
                 onSetGeminiVoiceModel = onSetGeminiVoiceModel,
                 onPreviewGeminiVoice = onPreviewGeminiVoice,
                 onApplyFemalePreset = onApplyFemalePreset,
                 onRefreshDeviceVoices = onRefreshDeviceVoices,
-                onRefreshElevenLabsCatalog = onRefreshElevenLabsCatalog,
                 onPreviewSpecificVoice = onPreviewSpecificVoice,
                 onUpdateVoice = onUpdateVoice,
                 onUpdateBossName = onUpdateBossProfile,
@@ -172,7 +154,8 @@ fun SettingsScreen(
     }
 
     val useBn = settings.languageMode != LanguageMode.ENGLISH
-    val connectionsReady = settings.brainEngine == BrainEngine.HUMU_CLOUD ||
+    val connectionsReady = settings.brainEngine == BrainEngine.AUTO_HYBRID ||
+        settings.brainEngine == BrainEngine.HUMU_CLOUD ||
         settings.customGeminiApiKey.isNotBlank() ||
         settings.groqApiKey.isNotBlank()
 
@@ -209,7 +192,7 @@ fun SettingsScreen(
                         SettingsRowItem(
                             icon = Icons.Rounded.Key,
                             title = "Connections",
-                            subtitle = "Gemini, Groq and ElevenLabs keys",
+                            subtitle = "Gemini & Groq hybrid brain keys",
                             badgeText = if (connectionsReady) "Ready" else "Setup",
                             badgeColor = if (connectionsReady) Color(0xFF0E4A42) else Color(0xFF4B3715),
                             badgeTextColor = if (connectionsReady) Color(0xFF39E5B6) else Color(0xFFFFC15A),
@@ -404,7 +387,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     "HUMU AI is a voice-first Bengali & English personal AI assistant crafted for ${settings.bossName} (Bangladesh).\n\n" +
-                        "All API keys (Gemini, Groq, ElevenLabs), chat logs, and check-ins are stored locally on your device. Accessibility access is used strictly when you command HUMU to scroll, tap, read, or navigate."
+                        "All API keys (Gemini & Groq), chat logs, and check-ins are stored locally on your device. Accessibility access is used strictly when you command HUMU to scroll, tap, read, or navigate."
                 )
             },
             confirmButton = {

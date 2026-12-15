@@ -35,7 +35,6 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,9 +61,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.ai.ApiModelOption
-import com.example.ai.ElevenRemoteVoice
-import com.example.data.prefs.ElevenLabsVoice
 import com.example.data.prefs.FemaleVoicePreset
 import com.example.data.prefs.GeminiFemaleVoice
 import com.example.data.prefs.GeminiVoiceModel
@@ -79,22 +75,16 @@ import kotlin.math.abs
 fun VoiceAndLanguageSubScreen(
     settings: HumuSettings,
     availableVoices: List<VoiceOption>,
-    elevenLabsModels: List<ApiModelOption>,
-    elevenRemoteVoices: List<ElevenRemoteVoice>,
-    isRefreshingModels: Boolean,
     activeVoiceStatus: String,
     onBack: () -> Unit,
     onSetPersonality: (PersonalityMode) -> Unit,
     onSetLanguage: (LanguageMode) -> Unit,
     onSetResponseStyle: (ResponseStyle) -> Unit,
-    onSetElevenLabsVoice: (String) -> Unit,
-    onSetElevenLabsModel: (String) -> Unit,
     onSetGeminiVoice: (String) -> Unit,
     onSetGeminiVoiceModel: (String) -> Unit,
     onPreviewGeminiVoice: (String) -> Unit,
     onApplyFemalePreset: (FemaleVoicePreset) -> Unit,
     onRefreshDeviceVoices: () -> Unit,
-    onRefreshElevenLabsCatalog: (String) -> Unit,
     onPreviewSpecificVoice: (String, Float, Float) -> Unit,
     onUpdateVoice: (Float, Float, Float, String, Boolean, Boolean) -> Unit,
     onUpdateBossName: (String, Boolean) -> Unit,
@@ -114,7 +104,6 @@ fun VoiceAndLanguageSubScreen(
     var showBossDialog by remember { mutableStateOf(false) }
     var showFemaleVoicesDialog by remember { mutableStateOf(false) }
     var showVoiceModelDialog by remember { mutableStateOf(false) }
-    var showElevenVoiceDialog by remember { mutableStateOf(false) }
     var showSpeedVolumeDialog by remember { mutableStateOf(false) }
 
     val activePreset = FemaleVoicePreset.entries.firstOrNull {
@@ -190,32 +179,23 @@ fun VoiceAndLanguageSubScreen(
             }
 
             item {
-                val usingElevenLabs = settings.elevenLabsApiKey.isNotBlank() && settings.elevenLabsVoiceId.isNotBlank()
-                val usingGeminiVoice = !usingElevenLabs &&
-                    settings.geminiVoiceName.isNotBlank() &&
+                val usingGeminiVoice = settings.geminiVoiceName.isNotBlank() &&
                     settings.geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId
                 val activeGeminiVoice = GeminiFemaleVoice.entries
                     .firstOrNull { it.voiceId.equals(settings.geminiVoiceName, ignoreCase = true) }
                 val activeGeminiModelObj = GeminiVoiceModel.entries
                     .firstOrNull { it.modelId == settings.geminiVoiceModel }
-                val activeDeviceVoiceLabel = when {
-                    usingElevenLabs -> "ElevenLabs • ${elevenRemoteVoices.firstOrNull { it.voiceId == settings.elevenLabsVoiceId }?.name ?: ElevenLabsVoice.entries.firstOrNull { it.voiceId == settings.elevenLabsVoiceId }?.displayName ?: "Female"}"
-                    usingGeminiVoice -> activeGeminiVoice?.title ?: settings.geminiVoiceName
-                    else -> availableVoices.firstOrNull { it.name == settings.selectedVoiceName }?.displayLabel
+                val activeDeviceVoiceLabel = if (usingGeminiVoice) {
+                    activeGeminiVoice?.title ?: settings.geminiVoiceName
+                } else {
+                    availableVoices.firstOrNull { it.name == settings.selectedVoiceName }?.displayLabel
                         ?: (activePreset?.title ?: "Google Online Female (${settings.languageMode.label})")
                 }
-                val activeVoiceModelLabel = when {
-                    usingElevenLabs -> "ElevenLabs • ${settings.elevenLabsModel}"
-                    usingGeminiVoice -> activeGeminiModelObj?.title ?: settings.geminiVoiceModel
-                    else -> "Google Online Female (${availableVoices.size} voices)"
+                val activeVoiceModelLabel = if (usingGeminiVoice) {
+                    activeGeminiModelObj?.title ?: settings.geminiVoiceModel
+                } else {
+                    "Google Online Female (${availableVoices.size} voices)"
                 }
-                val activeElevenLabel = elevenRemoteVoices
-                    .firstOrNull { it.voiceId == settings.elevenLabsVoiceId }
-                    ?.let { "${it.name} (${settings.elevenLabsModel})" }
-                    ?: ElevenLabsVoice.entries
-                        .firstOrNull { it.voiceId == settings.elevenLabsVoiceId }
-                        ?.displayName
-                    ?: ElevenLabsVoice.OFF.displayName
 
                 SettingsGroupCard {
                     Column {
@@ -236,14 +216,6 @@ fun VoiceAndLanguageSubScreen(
                             subtitle = activeVoiceModelLabel,
                             tag = "voice_model_row",
                             onClick = { showVoiceModelDialog = true }
-                        )
-                        SettingsRowDivider()
-                        SettingsRowItem(
-                            icon = Icons.Rounded.RecordVoiceOver,
-                            title = "ElevenLabs voice",
-                            subtitle = if (settings.elevenLabsApiKey.isBlank()) "Tap to browse (${ElevenLabsVoice.entries.size - 1} female voices)" else activeElevenLabel,
-                            tag = "voice_elevenlabs_row",
-                            onClick = { showElevenVoiceDialog = true }
                         )
                         SettingsRowDivider()
                         SettingsRowItem(
@@ -506,7 +478,6 @@ fun VoiceAndLanguageSubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSetElevenLabsVoice("")
                                     if (settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) {
                                         onSetGeminiVoiceModel(GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId)
                                     }
@@ -519,7 +490,6 @@ fun VoiceAndLanguageSubScreen(
                             RadioButton(
                                 selected = isSelected,
                                 onClick = {
-                                    onSetElevenLabsVoice("")
                                     if (settings.geminiVoiceModel == GeminiVoiceModel.GOOGLE_ONLINE.modelId) {
                                         onSetGeminiVoiceModel(GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId)
                                     }
@@ -598,7 +568,6 @@ fun VoiceAndLanguageSubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoice("")
                                     onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
@@ -617,7 +586,6 @@ fun VoiceAndLanguageSubScreen(
                             RadioButton(
                                 selected = isGoogleAutoSelected,
                                 onClick = {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoice("")
                                     onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
@@ -650,7 +618,6 @@ fun VoiceAndLanguageSubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoice("")
                                     onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
@@ -669,7 +636,6 @@ fun VoiceAndLanguageSubScreen(
                             RadioButton(
                                 selected = isThisGoogleSelected,
                                 onClick = {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoice("")
                                     onSetGeminiVoiceModel(GeminiVoiceModel.GOOGLE_ONLINE.modelId)
                                     onUpdateVoice(
@@ -734,35 +700,14 @@ fun VoiceAndLanguageSubScreen(
         )
     }
 
-    // Voice Model Selector (Gemini TTS Models + Google Online Female + ElevenLabs Models)
+    // Voice Model Selector (Gemini Studio Female TTS + Google Online Female)
     if (showVoiceModelDialog) {
-        val usingElevenLabs = settings.elevenLabsApiKey.isNotBlank() && settings.elevenLabsVoiceId.isNotBlank()
         AlertDialog(
             onDismissRequest = { showVoiceModelDialog = false },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Voice Model", modifier = Modifier.weight(1f))
-                    TextButton(
-                        onClick = { onRefreshElevenLabsCatalog(settings.elevenLabsApiKey) },
-                        enabled = !isRefreshingModels
-                    ) {
-                        if (isRefreshingModels) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Update")
-                        }
-                    }
-                }
-            },
+            title = { Text("Voice Model") },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 390.dp),
+                    modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     item {
@@ -775,12 +720,11 @@ fun VoiceAndLanguageSubScreen(
                     }
 
                     items(GeminiVoiceModel.entries, key = { it.modelId }) { vm ->
-                        val isSelected = !usingElevenLabs && settings.geminiVoiceModel == vm.modelId
+                        val isSelected = settings.geminiVoiceModel == vm.modelId
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoiceModel(vm.modelId)
                                     if (vm != GeminiVoiceModel.GOOGLE_ONLINE && settings.geminiVoiceName.isBlank()) {
                                         onSetGeminiVoice(GeminiFemaleVoice.ZEPHYR.voiceId)
@@ -793,7 +737,6 @@ fun VoiceAndLanguageSubScreen(
                             RadioButton(
                                 selected = isSelected,
                                 onClick = {
-                                    onSetElevenLabsVoice("")
                                     onSetGeminiVoiceModel(vm.modelId)
                                     if (vm != GeminiVoiceModel.GOOGLE_ONLINE && settings.geminiVoiceName.isBlank()) {
                                         onSetGeminiVoice(GeminiFemaleVoice.ZEPHYR.voiceId)
@@ -827,127 +770,10 @@ fun VoiceAndLanguageSubScreen(
                             }
                         }
                     }
-
-                    item {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Text(
-                            text = "ELEVENLABS VOICE MODELS",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    items(elevenLabsModels, key = { it.id }) { model ->
-                        val selected = usingElevenLabs && settings.elevenLabsModel == model.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSetElevenLabsModel(model.id)
-                                    if (settings.elevenLabsVoiceId.isBlank()) {
-                                        onSetElevenLabsVoice(ElevenLabsVoice.RACHEL.voiceId)
-                                    }
-                                    showVoiceModelDialog = false
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = {
-                                    onSetElevenLabsModel(model.id)
-                                    if (settings.elevenLabsVoiceId.isBlank()) {
-                                        onSetElevenLabsVoice(ElevenLabsVoice.RACHEL.voiceId)
-                                    }
-                                    showVoiceModelDialog = false
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(model.displayName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                    if (model.isRecommended) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                "Latest",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(model.id, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                if (model.subtitle.isNotBlank()) {
-                                    Text(model.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showVoiceModelDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showElevenVoiceDialog) {
-        val mergedVoices = remember(elevenRemoteVoices) {
-            val builtIn = ElevenLabsVoice.entries.map { it.voiceId to it.displayName }
-            val extra = elevenRemoteVoices
-                .filter { rv -> builtIn.none { it.first == rv.voiceId } }
-                .map { rv -> rv.voiceId to "${rv.name}${if (rv.accent.isNotBlank()) " • ${rv.accent}" else ""}" }
-            builtIn + extra
-        }
-        AlertDialog(
-            onDismissRequest = { showElevenVoiceDialog = false },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("ElevenLabs Female Voices", modifier = Modifier.weight(1f))
-                    IconButton(
-                        onClick = { onRefreshElevenLabsCatalog(settings.elevenLabsApiKey) },
-                        enabled = !isRefreshingModels
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh ElevenLabs voices")
-                    }
-                }
-            },
-            text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
-                    items(mergedVoices, key = { "${it.first}_${it.second}" }) { (id, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSetElevenLabsVoice(id)
-                                    showElevenVoiceDialog = false
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.elevenLabsVoiceId == id,
-                                onClick = {
-                                    onSetElevenLabsVoice(id)
-                                    showElevenVoiceDialog = false
-                                }
-                            )
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showElevenVoiceDialog = false }) { Text("Close") }
             }
         )
     }

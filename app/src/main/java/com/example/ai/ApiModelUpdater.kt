@@ -15,24 +15,14 @@ data class ApiModelOption(
     val isRecommended: Boolean = false
 )
 
-data class ElevenRemoteVoice(
-    val voiceId: String,
-    val name: String,
-    val category: String = "",
-    val accent: String = ""
-)
-
 object ApiModelUpdater {
 
     const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
     const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
-    const val DEFAULT_ELEVENLABS_MODEL = "eleven_multilingual_v2"
 
     private val moshi = Moshi.Builder().build()
     private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(mapType)
-    private val listType = Types.newParameterizedType(List::class.java, Any::class.java)
-    private val listAdapter = moshi.adapter<List<Any?>>(listType)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -55,13 +45,6 @@ object ApiModelUpdater {
         ApiModelOption("openai/gpt-oss-120b", "GPT-OSS 120B", "Flagship open-weight reasoning"),
         ApiModelOption("openai/gpt-oss-20b", "GPT-OSS 20B", "Ultra-fast open-weight"),
         ApiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Lowest latency instant reply")
-    )
-
-    val defaultElevenLabsModels: List<ApiModelOption> = listOf(
-        ApiModelOption("eleven_multilingual_v2", "Eleven Multilingual v2", "Recommended • Best Bengali & expressive speech", true),
-        ApiModelOption("eleven_flash_v2_5", "Eleven Flash v2.5", "Ultra-low latency (~75ms) • 32 languages"),
-        ApiModelOption("eleven_turbo_v2_5", "Eleven Turbo v2.5", "Balanced clarity & speed"),
-        ApiModelOption("eleven_v3", "Eleven v3", "Newest expressive speech model")
     )
 
     private val deprecatedGeminiIds = setOf(
@@ -94,10 +77,6 @@ object ApiModelUpdater {
         val clean = modelId.trim()
         if (clean.isBlank() || clean in deprecatedGroqIds) return DEFAULT_GROQ_MODEL
         return clean
-    }
-
-    fun normalizeElevenLabsModel(modelId: String): String {
-        return modelId.trim().ifBlank { DEFAULT_ELEVENLABS_MODEL }
     }
 
     fun pickLatestGeminiModel(models: List<ApiModelOption>): String {
@@ -149,19 +128,6 @@ object ApiModelUpdater {
         }?.id ?: DEFAULT_GROQ_MODEL
     }
 
-    fun pickLatestElevenLabsModel(models: List<ApiModelOption>): String {
-        return models.maxByOrNull { opt ->
-            val id = opt.id.lowercase()
-            when {
-                id == "eleven_v3" -> 100
-                id == "eleven_flash_v2_5" -> 90
-                id == "eleven_multilingual_v2" -> 85
-                id == "eleven_turbo_v2_5" -> 80
-                else -> 40
-            }
-        }?.id ?: DEFAULT_ELEVENLABS_MODEL
-    }
-
     suspend fun fetchGeminiModels(apiKey: String): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanKey = apiKey.trim()
@@ -204,40 +170,6 @@ object ApiModelUpdater {
                 }
             }
             error(lastError)
-        }
-    }
-
-    suspend fun fetchElevenLabsCatalog(
-        apiKey: String
-    ): Result<Pair<List<ApiModelOption>, List<ElevenRemoteVoice>>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanKey = apiKey.trim()
-            require(cleanKey.isNotEmpty()) { "Enter your ElevenLabs API key first." }
-
-            val modelsReq = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/models")
-                .header("xi-api-key", cleanKey)
-                .get()
-                .build()
-            val models = httpClient.newCall(modelsReq).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("ElevenLabs HTTP ${resp.code}")
-                parseElevenLabsModelsJson(raw).ifEmpty { defaultElevenLabsModels }
-            }
-
-            val voicesReq = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/voices")
-                .header("xi-api-key", cleanKey)
-                .get()
-                .build()
-            val voices = runCatching {
-                httpClient.newCall(voicesReq).execute().use { resp ->
-                    if (!resp.isSuccessful) emptyList()
-                    else parseElevenLabsVoicesJson(resp.body?.string().orEmpty())
-                }
-            }.getOrDefault(emptyList())
-
-            models to voices
         }
     }
 
@@ -311,61 +243,6 @@ object ApiModelUpdater {
                 .thenByDescending { "70b" in it.id.lowercase() || "120b" in it.id.lowercase() }
                 .thenBy { it.id }
         )
-    }
-
-    fun parseElevenLabsModelsJson(rawJson: String): List<ApiModelOption> {
-        val trimmed = rawJson.trim()
-        val arr: List<*> = if (trimmed.startsWith("[")) {
-            runCatching { listAdapter.fromJson(trimmed) }.getOrNull() ?: return emptyList()
-        } else {
-            val root = runCatching { mapAdapter.fromJson(trimmed) }.getOrNull() ?: return emptyList()
-            root["models"] as? List<*> ?: return emptyList()
-        }
-        val list = mutableListOf<ApiModelOption>()
-        for (entry in arr) {
-            val obj = entry as? Map<*, *> ?: continue
-            val canTts = (obj["can_do_text_to_speech"] as? Boolean) ?: true
-            if (!canTts) continue
-            val id = (obj["model_id"] as? String).orEmpty().trim()
-            if (id.isBlank()) continue
-            val name = (obj["name"] as? String)?.takeIf { it.isNotBlank() } ?: id
-            val desc = (obj["description"] as? String).orEmpty().trim().take(80)
-            list += ApiModelOption(
-                id = id,
-                displayName = name,
-                subtitle = desc,
-                isRecommended = id == DEFAULT_ELEVENLABS_MODEL || id == "eleven_flash_v2_5" || id == "eleven_v3"
-            )
-        }
-        return list.sortedWith(
-            compareByDescending<ApiModelOption> { it.id == DEFAULT_ELEVENLABS_MODEL }
-                .thenByDescending { "v3" in it.id || "v2_5" in it.id }
-                .thenBy { it.id }
-        )
-    }
-
-    fun parseElevenLabsVoicesJson(rawJson: String): List<ElevenRemoteVoice> {
-        val root = runCatching { mapAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root["voices"] as? List<*> ?: return emptyList()
-        val list = mutableListOf<ElevenRemoteVoice>()
-        for (entry in arr) {
-            val obj = entry as? Map<*, *> ?: continue
-            val id = (obj["voice_id"] as? String).orEmpty().trim()
-            val name = (obj["name"] as? String).orEmpty().trim()
-            if (id.isBlank() || name.isBlank()) continue
-            val category = (obj["category"] as? String).orEmpty().trim()
-            val labels = obj["labels"] as? Map<*, *>
-            val gender = (labels?.get("gender") as? String).orEmpty().lowercase()
-            val accent = (labels?.get("accent") as? String).orEmpty()
-            if (gender == "male") continue
-            list += ElevenRemoteVoice(
-                voiceId = id,
-                name = name,
-                category = category,
-                accent = accent
-            )
-        }
-        return list
     }
 
     private fun extractErrorMessage(raw: String, fallback: String): String {

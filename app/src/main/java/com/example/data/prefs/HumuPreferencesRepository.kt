@@ -27,9 +27,10 @@ enum class LanguageMode(val label: String, val speechLocale: String) {
 }
 
 enum class BrainEngine(val title: String, val subtitle: String) {
+    AUTO_HYBRID("Gemini + Groq Hybrid (Fastest)", "Uses Groq speed + Gemini intelligence together automatically"),
     HUMU_CLOUD("HUMU Cloud (Gemini)", "Built-in Gemini AI — no API key needed"),
     CUSTOM_GEMINI("Custom Gemini Key", "Uses your personal Gemini API key"),
-    GROQ_FAST("Groq Ultra-Fast", "Uses your Groq API key(s) (Llama 3.3 / 3.1)"),
+    GROQ_FAST("Groq Ultra-Fast", "Uses your Groq API key(s) (Llama 3.3 / 4)"),
     OFFLINE_LOCAL("Offline Brain", "100% offline voice commands & local chat")
 }
 
@@ -96,31 +97,17 @@ enum class GeminiVoiceModel(
     GOOGLE_ONLINE("google-online-female", "Google Online Female", "Instant streaming Google online neural female voice")
 }
 
-enum class ElevenLabsVoice(val voiceId: String, val displayName: String) {
-    OFF("", "Off • Using Gemini / Google Online Female"),
-    RACHEL("21m00Tcm4TlvDq8ikWAM", "Rachel • Warm Calm Female"),
-    SARAH("EXAVITQu4vr4xnSDxMaL", "Sarah • Soft Expressive Female"),
-    ARIA("9BWtsMINqrJLrRacOk9x", "Aria • Clear Bright Female"),
-    CHARLOTTE("XB0fDUnXU5powFXDhCwa", "Charlotte • Smooth Natural Female"),
-    BELLA("pFZP5JQG7iQjIQuC4Bku", "Lily • Gentle Caring Female"),
-    EMILY("LcfcDJNUP1GQjkzn1xUU", "Emily • Sweet Young Female"),
-    ELLI("MF3mGyEYCl7XYWbV9V6O", "Elli • Energetic Expressive Female")
-}
-
 data class HumuSettings(
     val bossName: String = "Rakib Mahmud",
     val themeMode: ThemeMode = ThemeMode.DARK,
     val languageMode: LanguageMode = LanguageMode.BENGALI,
-    val brainEngine: BrainEngine = BrainEngine.HUMU_CLOUD,
+    val brainEngine: BrainEngine = BrainEngine.AUTO_HYBRID,
     val personalityMode: PersonalityMode = PersonalityMode.GF_MODE,
     val responseStyle: ResponseStyle = ResponseStyle.BALANCED,
     val customGeminiApiKey: String = "",
     val customGeminiModel: String = ApiModelUpdater.DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
     val groqModel: String = ApiModelUpdater.DEFAULT_GROQ_MODEL,
-    val elevenLabsApiKey: String = "",
-    val elevenLabsVoiceId: String = "",
-    val elevenLabsModel: String = ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL,
     val geminiVoiceName: String = GeminiFemaleVoice.ZEPHYR.voiceId,
     val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
     val ttsPitch: Float = 1.18f,
@@ -145,9 +132,6 @@ class HumuPreferencesRepository(private val context: Context) {
         val CUSTOM_GEMINI_MODEL = stringPreferencesKey("custom_gemini_model")
         val GROQ_KEY = stringPreferencesKey("groq_key")
         val GROQ_MODEL = stringPreferencesKey("groq_model")
-        val ELEVENLABS_KEY = stringPreferencesKey("elevenlabs_key")
-        val ELEVENLABS_VOICE = stringPreferencesKey("elevenlabs_voice")
-        val ELEVENLABS_MODEL = stringPreferencesKey("elevenlabs_model")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
         val GEMINI_VOICE_MODEL = stringPreferencesKey("gemini_voice_model")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
@@ -158,17 +142,23 @@ class HumuPreferencesRepository(private val context: Context) {
         val AUTO_LISTEN = booleanPreferencesKey("auto_listen")
         val CHECKIN_REMINDERS = booleanPreferencesKey("checkin_reminders")
         val SPEED_95_MIGRATED = booleanPreferencesKey("speed_95_migrated")
+        val HYBRID_BRAIN_MIGRATED = booleanPreferencesKey("hybrid_brain_migrated")
     }
 
     val settingsFlow: Flow<HumuSettings> = context.dataStore.data.map { prefs ->
+        val storedEngine = prefs[Keys.BRAIN_ENGINE]?.let { runCatching { BrainEngine.valueOf(it) }.getOrNull() }
+        val resolvedEngine = when {
+            storedEngine == BrainEngine.OFFLINE_LOCAL -> BrainEngine.OFFLINE_LOCAL
+            prefs[Keys.HYBRID_BRAIN_MIGRATED] != true -> BrainEngine.AUTO_HYBRID
+            else -> storedEngine ?: BrainEngine.AUTO_HYBRID
+        }
         HumuSettings(
             bossName = prefs[Keys.BOSS_NAME]?.takeIf { it.isNotBlank() } ?: "Rakib Mahmud",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
                 ?: ThemeMode.DARK,
             languageMode = prefs[Keys.LANGUAGE_MODE]?.let { runCatching { LanguageMode.valueOf(it) }.getOrNull() }
                 ?: LanguageMode.BENGALI,
-            brainEngine = prefs[Keys.BRAIN_ENGINE]?.let { runCatching { BrainEngine.valueOf(it) }.getOrNull() }
-                ?: BrainEngine.HUMU_CLOUD,
+            brainEngine = resolvedEngine,
             personalityMode = PersonalityMode.fromStored(prefs[Keys.PERSONALITY]),
             responseStyle = prefs[Keys.RESPONSE_STYLE]?.let { runCatching { ResponseStyle.valueOf(it) }.getOrNull() }
                 ?: ResponseStyle.BALANCED,
@@ -176,9 +166,6 @@ class HumuPreferencesRepository(private val context: Context) {
             customGeminiModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(prefs[Keys.CUSTOM_GEMINI_MODEL] ?: ""),
             groqApiKey = prefs[Keys.GROQ_KEY] ?: "",
             groqModel = ApiModelUpdater.migrateGroqModelIfDeprecated(prefs[Keys.GROQ_MODEL] ?: ""),
-            elevenLabsApiKey = prefs[Keys.ELEVENLABS_KEY] ?: "",
-            elevenLabsVoiceId = prefs[Keys.ELEVENLABS_VOICE] ?: "",
-            elevenLabsModel = ApiModelUpdater.normalizeElevenLabsModel(prefs[Keys.ELEVENLABS_MODEL] ?: ""),
             geminiVoiceName = prefs[Keys.GEMINI_VOICE_NAME] ?: GeminiFemaleVoice.ZEPHYR.voiceId,
             geminiVoiceModel = prefs[Keys.GEMINI_VOICE_MODEL] ?: GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.18f,
@@ -208,7 +195,10 @@ class HumuPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateBrainEngine(engine: BrainEngine) {
-        context.dataStore.edit { it[Keys.BRAIN_ENGINE] = engine.name }
+        context.dataStore.edit {
+            it[Keys.BRAIN_ENGINE] = engine.name
+            it[Keys.HYBRID_BRAIN_MIGRATED] = true
+        }
     }
 
     suspend fun updatePersonality(personality: PersonalityMode) {
@@ -230,28 +220,6 @@ class HumuPreferencesRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.GROQ_KEY] = apiKey.trim()
             it[Keys.GROQ_MODEL] = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
-        }
-    }
-
-    suspend fun updateElevenLabsConfig(
-        apiKey: String,
-        voiceId: String,
-        model: String = ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL
-    ) {
-        context.dataStore.edit {
-            it[Keys.ELEVENLABS_KEY] = apiKey.trim()
-            it[Keys.ELEVENLABS_VOICE] = voiceId.trim()
-            it[Keys.ELEVENLABS_MODEL] = ApiModelUpdater.normalizeElevenLabsModel(model)
-        }
-    }
-
-    suspend fun updateElevenLabsVoiceOnly(voiceId: String) {
-        context.dataStore.edit { it[Keys.ELEVENLABS_VOICE] = voiceId.trim() }
-    }
-
-    suspend fun updateElevenLabsModelOnly(modelId: String) {
-        context.dataStore.edit {
-            it[Keys.ELEVENLABS_MODEL] = ApiModelUpdater.normalizeElevenLabsModel(modelId)
         }
     }
 

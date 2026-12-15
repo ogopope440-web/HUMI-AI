@@ -11,7 +11,6 @@ import com.example.accessibility.HumuAccessibilityBridge
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.ai.ApiModelUpdater
-import com.example.ai.ElevenRemoteVoice
 import com.example.ai.HumuAction
 import com.example.ai.HumuBrainRepository
 import com.example.checkin.CheckInScheduler
@@ -124,12 +123,6 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     private val _groqModels = MutableStateFlow(ApiModelUpdater.defaultGroqModels)
     val groqModels: StateFlow<List<ApiModelOption>> = _groqModels.asStateFlow()
 
-    private val _elevenLabsModels = MutableStateFlow(ApiModelUpdater.defaultElevenLabsModels)
-    val elevenLabsModels: StateFlow<List<ApiModelOption>> = _elevenLabsModels.asStateFlow()
-
-    private val _elevenRemoteVoices = MutableStateFlow<List<ElevenRemoteVoice>>(emptyList())
-    val elevenRemoteVoices: StateFlow<List<ElevenRemoteVoice>> = _elevenRemoteVoices.asStateFlow()
-
     private val _isRefreshingModels = MutableStateFlow(false)
     val isRefreshingModels: StateFlow<Boolean> = _isRefreshingModels.asStateFlow()
 
@@ -152,10 +145,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     languageMode = current.languageMode,
                     geminiVoice = current.geminiVoiceName,
                     geminiModel = current.geminiVoiceModel,
-                    customGeminiKey = current.customGeminiApiKey,
-                    elevenApiKey = current.elevenLabsApiKey,
-                    elevenVoice = current.elevenLabsVoiceId,
-                    elevenModel = current.elevenLabsModel
+                    customGeminiKey = current.customGeminiApiKey
                 )
                 CheckInScheduler.scheduleCheckIns(appContext, current.checkInRemindersEnabled)
             }
@@ -169,9 +159,6 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 }
                 if (current.groqApiKey.isNotBlank()) {
                     refreshGroqModelsInternal(current.groqApiKey, autoSelectLatest = true)
-                }
-                if (current.elevenLabsApiKey.isNotBlank()) {
-                    refreshElevenLabsCatalogInternal(current.elevenLabsApiKey, autoSelectLatest = true)
                 }
             }
         }
@@ -327,7 +314,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         if (isSilenceOrNoMatch) {
             relistenJob?.cancel()
             relistenJob = scope.launch {
-                val backoff = if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 220L else 120L
+                val backoff = if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 180L else 80L
                 delay(backoff)
                 if (sessionGen == liveCallGeneration &&
                     _isLiveCallActive.value &&
@@ -345,7 +332,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         if (consecutiveVoiceErrors <= 4) {
             relistenJob?.cancel()
             relistenJob = scope.launch {
-                delay(500L)
+                delay(420L)
                 if (sessionGen == liveCallGeneration &&
                     _isLiveCallActive.value &&
                     !_isMicMuted.value &&
@@ -360,7 +347,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         }
     }
 
-    private fun scheduleAutoRelisten(sessionGen: Long, delayMs: Long = 60L) {
+    private fun scheduleAutoRelisten(sessionGen: Long, delayMs: Long = 35L) {
         if (sessionGen != liveCallGeneration || !_isLiveCallActive.value || _isMicMuted.value) return
         relistenJob?.cancel()
         relistenJob = scope.launch {
@@ -673,8 +660,10 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             val cleanModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
             prefsRepo.updateCustomGeminiConfig(cleanKey, cleanModel)
             if (cleanKey.isNotBlank()) {
-                prefsRepo.updateBrainEngine(BrainEngine.CUSTOM_GEMINI)
-                _keyTestStatus.value = "Gemini connected ($cleanModel) — checking latest model..."
+                if (prev.brainEngine != BrainEngine.CUSTOM_GEMINI) {
+                    prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
+                }
+                _keyTestStatus.value = "Gemini connected ($cleanModel) — hybrid brain ready, checking latest model..."
                 refreshGeminiModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
             } else {
                 _keyTestStatus.value = "Gemini key cleared; using built-in HUMU Cloud."
@@ -691,28 +680,13 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             val cleanModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
             prefsRepo.updateGroqConfig(cleanKey, cleanModel)
             if (cleanKey.isNotBlank()) {
-                prefsRepo.updateBrainEngine(BrainEngine.GROQ_FAST)
-                _keyTestStatus.value = "Groq connected ($cleanModel) — syncing latest model..."
+                if (prev.brainEngine != BrainEngine.GROQ_FAST) {
+                    prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
+                }
+                _keyTestStatus.value = "Groq connected ($cleanModel) — combined with Gemini hybrid brain..."
                 refreshGroqModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
             } else {
                 _keyTestStatus.value = "Groq key cleared."
-            }
-        }
-    }
-
-    fun saveElevenLabs(apiKey: String, voiceId: String, model: String = settings.value.elevenLabsModel) {
-        scope.launch {
-            val prev = settings.value
-            val cleanKey = apiKey.trim()
-            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
-                (cleanKey != prev.elevenLabsApiKey.trim() || model.trim() == prev.elevenLabsModel.trim())
-            val cleanModel = ApiModelUpdater.normalizeElevenLabsModel(model)
-            prefsRepo.updateElevenLabsConfig(cleanKey, voiceId, cleanModel)
-            if (cleanKey.isNotBlank()) {
-                _keyTestStatus.value = "ElevenLabs connected ($cleanModel) — syncing latest model..."
-                refreshElevenLabsCatalogInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
-            } else {
-                _keyTestStatus.value = "ElevenLabs disabled; using female device voice."
             }
         }
     }
@@ -738,18 +712,6 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 return@launch
             }
             refreshGroqModelsInternal(key, autoSelectLatest = true)
-        }
-    }
-
-    fun refreshElevenLabsCatalog(apiKeyOverride: String? = null) {
-        scope.launch {
-            val key = (apiKeyOverride ?: settings.value.elevenLabsApiKey).trim()
-            if (key.isEmpty()) {
-                _elevenLabsModels.value = ApiModelUpdater.defaultElevenLabsModels
-                _keyTestStatus.value = "Latest ElevenLabs catalog loaded. Add an ElevenLabs key to sync live voices & models."
-                return@launch
-            }
-            refreshElevenLabsCatalogInternal(key, autoSelectLatest = true)
         }
     }
 
@@ -791,38 +753,6 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             }
         )
         _isRefreshingModels.value = false
-    }
-
-    private suspend fun refreshElevenLabsCatalogInternal(apiKey: String, autoSelectLatest: Boolean = false) {
-        _isRefreshingModels.value = true
-        ApiModelUpdater.fetchElevenLabsCatalog(apiKey).fold(
-            onSuccess = { (models, voices) ->
-                _elevenLabsModels.value = models
-                _elevenRemoteVoices.value = voices
-                if (autoSelectLatest && models.isNotEmpty()) {
-                    val latest = ApiModelUpdater.pickLatestElevenLabsModel(models)
-                    prefsRepo.updateElevenLabsModelOnly(latest)
-                    if (settings.value.elevenLabsVoiceId.isBlank() && voices.isNotEmpty()) {
-                        prefsRepo.updateElevenLabsVoiceOnly(voices.first().voiceId)
-                    }
-                    _keyTestStatus.value = "Auto-connected latest ElevenLabs model: $latest (${voices.size} female voices)"
-                } else {
-                    _keyTestStatus.value = "Updated ${models.size} ElevenLabs models & ${voices.size} voices!"
-                }
-            },
-            onFailure = { err ->
-                _keyTestStatus.value = "ElevenLabs update failed: ${err.localizedMessage ?: "Error"}"
-            }
-        )
-        _isRefreshingModels.value = false
-    }
-
-    fun setElevenLabsVoice(voiceId: String) {
-        scope.launch { prefsRepo.updateElevenLabsVoiceOnly(voiceId) }
-    }
-
-    fun setElevenLabsModel(modelId: String) {
-        scope.launch { prefsRepo.updateElevenLabsModelOnly(modelId) }
     }
 
     fun setGeminiVoice(voiceId: String) {
@@ -899,20 +829,6 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(apiKey)
                     apiKey.isNotBlank() -> refreshGeminiModelsInternal(apiKey)
                 }
-            }
-        }
-    }
-
-    fun testElevenLabsKey(apiKey: String) {
-        scope.launch {
-            _testingProvider.value = "ELEVENLABS"
-            _keyTestStatus.value = "Testing ElevenLabs connection..."
-            val result = brainRepo.testElevenLabsKey(apiKey)
-            _providerTestResults.update { it + ("ELEVENLABS" to result) }
-            _keyTestStatus.value = result.message
-            _testingProvider.value = null
-            if (result.success && apiKey.isNotBlank()) {
-                refreshElevenLabsCatalogInternal(apiKey)
             }
         }
     }

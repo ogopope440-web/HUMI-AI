@@ -35,9 +35,9 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "HumuBrain"
-private const val VOICE_PRIMARY_TIMEOUT_MS = 10_000L
-private const val CHAT_PRIMARY_TIMEOUT_MS = 16_000L
-private const val FALLBACK_TIMEOUT_MS = 24_000L
+private const val VOICE_PRIMARY_TIMEOUT_MS = 6_500L
+private const val CHAT_PRIMARY_TIMEOUT_MS = 14_000L
+private const val FALLBACK_TIMEOUT_MS = 16_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -63,9 +63,15 @@ data class ApiKeyTestResult(
 class HumuBrainRepository(private val context: Context) {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(16, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    private val fastVoiceHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
         .build()
 
     private val stepSchema = Schema.obj(
@@ -239,6 +245,14 @@ class HumuBrainRepository(private val context: Context) {
         )
 
         return when (settings.brainEngine) {
+            BrainEngine.AUTO_HYBRID -> callHybridGroqAndGemini(
+                userMessage = userMessage,
+                history = history,
+                settings = settings,
+                systemPrompt = systemPrompt,
+                screenContext = screenContext,
+                isVoiceTurn = isVoiceTurn
+            )
             BrainEngine.GROQ_FAST -> {
                 try {
                     if (settings.groqApiKey.isBlank()) {
@@ -249,17 +263,8 @@ class HumuBrainRepository(private val context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Groq failed (${e.message}), falling back to HUMU Cloud Gemini")
-                    runCatching {
-                        callFirebaseAiLogic(userMessage, history, systemPrompt, isVoiceTurn)
-                    }.getOrElse {
-                        OfflineCommandEngine.tryHandleLocally(
-                            input = userMessage,
-                            bossName = settings.bossName,
-                            languageMode = settings.languageMode,
-                            forceConversationalFallback = true
-                        )!!
-                    }
+                    Log.w(TAG, "Groq failed (${e.message}), falling back to Gemini")
+                    fallbackToGeminiOrOffline(userMessage, history, settings, systemPrompt, isVoiceTurn)
                 }
             }
             BrainEngine.CUSTOM_GEMINI -> {
@@ -272,9 +277,15 @@ class HumuBrainRepository(private val context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Custom Gemini failed (${e.message}), falling back to HUMU Cloud Gemini")
+                    Log.w(TAG, "Custom Gemini failed (${e.message}), falling back to HUMU Cloud / Groq")
                     runCatching {
                         callFirebaseAiLogic(userMessage, history, systemPrompt, isVoiceTurn)
+                    }.recoverCatching {
+                        if (settings.groqApiKey.isNotBlank()) {
+                            callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                        } else {
+                            throw it
+                        }
                     }.getOrElse {
                         OfflineCommandEngine.tryHandleLocally(
                             input = userMessage,
@@ -296,6 +307,95 @@ class HumuBrainRepository(private val context: Context) {
                     forceConversationalFallback = true
                 )!!
             }
+        }
+    }
+
+    /**
+     * Hybrid Groq + Gemini brain:
+     * - For live voice turns when Groq key is set and screen payload is compact, uses Groq first
+     *   for ~300ms sub-second latency, then falls over transparently to Gemini (Custom or Firebase).
+     * - For heavy screen analysis, chat mode, or when no Groq key is set, prioritizes Gemini first
+     *   and falls back seamlessly to Groq -> Offline.
+     */
+    private suspend fun callHybridGroqAndGemini(
+        userMessage: String,
+        history: List<ChatMessageEntity>,
+        settings: HumuSettings,
+        systemPrompt: String,
+        screenContext: String,
+        isVoiceTurn: Boolean
+    ): HumuBrainResult {
+        val hasGroq = settings.groqApiKey.isNotBlank()
+        val hasCustomGemini = settings.customGeminiApiKey.isNotBlank()
+        val preferGroqFirst = hasGroq && isVoiceTurn && screenContext.length < 1400
+
+        if (preferGroqFirst) {
+            try {
+                val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn = true)
+                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Hybrid Groq fast-path failed (${e.message}), switching to Gemini brain")
+                return fallbackToGeminiOrOffline(userMessage, history, settings, systemPrompt, isVoiceTurn)
+            }
+        }
+
+        // Gemini-first path (Custom Gemini if provided -> Built-in Firebase Gemini), failover to Groq
+        if (hasCustomGemini) {
+            try {
+                val res = callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Hybrid Custom Gemini failed (${e.message}), trying Firebase/Groq")
+            }
+        }
+
+        try {
+            val res = callFirebaseAiLogic(userMessage, history, systemPrompt, isVoiceTurn)
+            return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Hybrid Firebase Gemini failed (${e.message}), trying Groq")
+            if (hasGroq) {
+                runCatching {
+                    val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                    return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+                }
+            }
+            return OfflineCommandEngine.tryHandleLocally(
+                input = userMessage,
+                bossName = settings.bossName,
+                languageMode = settings.languageMode,
+                forceConversationalFallback = true
+            )!!
+        }
+    }
+
+    private suspend fun fallbackToGeminiOrOffline(
+        userMessage: String,
+        history: List<ChatMessageEntity>,
+        settings: HumuSettings,
+        systemPrompt: String,
+        isVoiceTurn: Boolean
+    ): HumuBrainResult {
+        if (settings.customGeminiApiKey.isNotBlank()) {
+            runCatching {
+                return callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
+            }
+        }
+        return runCatching {
+            callFirebaseAiLogic(userMessage, history, systemPrompt, isVoiceTurn)
+        }.getOrElse {
+            OfflineCommandEngine.tryHandleLocally(
+                input = userMessage,
+                bossName = settings.bossName,
+                languageMode = settings.languageMode,
+                forceConversationalFallback = true
+            )!!
         }
     }
 
@@ -393,7 +493,8 @@ class HumuBrainRepository(private val context: Context) {
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            val client = if (isVoiceTurn) fastVoiceHttpClient else httpClient
+            client.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (response.isSuccessful) {
                     val root = JSONObject(rawBody)
@@ -477,7 +578,8 @@ class HumuBrainRepository(private val context: Context) {
                     var retryWithoutJsonFormat = false
                     var moveNextKey = false
 
-                    httpClient.newCall(request).execute().use { response ->
+                    val client = if (isVoiceTurn) fastVoiceHttpClient else httpClient
+                    client.newCall(request).execute().use { response ->
                         val rawBody = response.body?.string().orEmpty()
                         if (response.isSuccessful) {
                             val root = JSONObject(rawBody)
@@ -641,69 +743,6 @@ class HumuBrainRepository(private val context: Context) {
             message = "${statuses.joinToString(" • ")} ($modelId)",
             latencyMs = totalMs
         )
-    }
-
-    suspend fun testElevenLabsKey(apiKey: String): ApiKeyTestResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) {
-            return@withContext ApiKeyTestResult("ELEVENLABS", false, "Paste your ElevenLabs API key first.")
-        }
-        val start = System.currentTimeMillis()
-        return@withContext try {
-            val userReq = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/user")
-                .header("xi-api-key", cleanKey)
-                .get()
-                .build()
-            httpClient.newCall(userReq).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val elapsed = System.currentTimeMillis() - start
-                if (resp.isSuccessful) {
-                    val sub = runCatching { JSONObject(raw).getJSONObject("subscription") }.getOrNull()
-                    val count = sub?.optInt("character_count", -1) ?: -1
-                    val limit = sub?.optInt("character_limit", -1) ?: -1
-                    val tier = sub?.optString("tier", "").orEmpty()
-                    val quotaText = if (count >= 0 && limit > 0) {
-                        " • ${(limit - count).coerceAtLeast(0)} chars left"
-                    } else ""
-                    val tierText = if (tier.isNotBlank()) " ($tier)" else ""
-                    return@withContext ApiKeyTestResult(
-                        provider = "ELEVENLABS",
-                        success = true,
-                        message = "ElevenLabs key valid$tierText$quotaText (${elapsed}ms)",
-                        latencyMs = elapsed
-                    )
-                }
-
-                // Some scoped keys lack user_read permission; fallback to /v1/voices
-                val voicesReq = Request.Builder()
-                    .url("https://api.elevenlabs.io/v1/voices")
-                    .header("xi-api-key", cleanKey)
-                    .get()
-                    .build()
-                httpClient.newCall(voicesReq).execute().use { vResp ->
-                    val vMs = System.currentTimeMillis() - start
-                    if (vResp.isSuccessful) {
-                        val voiceCount = runCatching {
-                            JSONObject(vResp.body?.string().orEmpty()).getJSONArray("voices").length()
-                        }.getOrDefault(0)
-                        ApiKeyTestResult(
-                            provider = "ELEVENLABS",
-                            success = true,
-                            message = "ElevenLabs key valid • $voiceCount voices ready (${vMs}ms)",
-                            latencyMs = vMs
-                        )
-                    } else {
-                        val errMsg = runCatching {
-                            JSONObject(vResp.body?.string().orEmpty()).getJSONObject("detail").getString("message")
-                        }.getOrElse { "Invalid key (HTTP ${vResp.code})" }
-                        ApiKeyTestResult("ELEVENLABS", false, "ElevenLabs test failed: $errMsg", vMs)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            ApiKeyTestResult("ELEVENLABS", false, "ElevenLabs test failed: ${e.localizedMessage ?: "Network error"}")
-        }
     }
 
     private fun parseStructuredJson(rawJson: String, engineLabel: String): HumuBrainResult =

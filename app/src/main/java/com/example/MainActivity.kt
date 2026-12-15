@@ -158,8 +158,6 @@ fun HumuMainShell(
     val keyTestStatus by viewModel.keyTestStatus.collectAsStateWithLifecycle()
     val geminiModels by viewModel.geminiModels.collectAsStateWithLifecycle()
     val groqModels by viewModel.groqModels.collectAsStateWithLifecycle()
-    val elevenLabsModels by viewModel.elevenLabsModels.collectAsStateWithLifecycle()
-    val elevenRemoteVoices by viewModel.elevenRemoteVoices.collectAsStateWithLifecycle()
     val isRefreshingModels by viewModel.isRefreshingModels.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(HumuTab.HOME) }
@@ -383,8 +381,6 @@ fun HumuMainShell(
                                 availableVoices = availableVoices,
                                 geminiModels = geminiModels,
                                 groqModels = groqModels,
-                                elevenLabsModels = elevenLabsModels,
-                                elevenRemoteVoices = elevenRemoteVoices,
                                 isRefreshingModels = isRefreshingModels,
                                 testingProvider = testingProvider,
                                 providerTestResults = providerTestResults,
@@ -397,12 +393,8 @@ fun HumuMainShell(
                                 onSetResponseStyle = viewModel::setResponseStyle,
                                 onSaveCustomGemini = viewModel::saveCustomGemini,
                                 onSaveGroq = viewModel::saveGroq,
-                                onSaveElevenLabs = viewModel::saveElevenLabs,
                                 onRefreshGeminiModels = viewModel::refreshGeminiModels,
                                 onRefreshGroqModels = viewModel::refreshGroqModels,
-                                onRefreshElevenLabsCatalog = viewModel::refreshElevenLabsCatalog,
-                                onSetElevenLabsVoice = viewModel::setElevenLabsVoice,
-                                onSetElevenLabsModel = viewModel::setElevenLabsModel,
                                 onSetGeminiVoice = viewModel::setGeminiVoice,
                                 onSetGeminiVoiceModel = viewModel::setGeminiVoiceModel,
                                 onPreviewGeminiVoice = viewModel::previewGeminiVoice,
@@ -410,7 +402,6 @@ fun HumuMainShell(
                                 onRefreshDeviceVoices = viewModel::refreshDeviceVoices,
                                 onPreviewSpecificVoice = viewModel::previewSpecificVoice,
                                 onTestApiKey = viewModel::testApiKey,
-                                onTestElevenLabsKey = viewModel::testElevenLabsKey,
                                 onClearKeyStatus = viewModel::clearKeyTestStatus,
                                 onUpdateVoice = viewModel::updateVoiceSettings,
                                 onPreviewVoice = viewModel::previewFemaleVoice,

@@ -219,22 +219,11 @@ class ExampleUnitTest {
     assertFalse(groqParsed.any { "whisper" in it.id })
     assertEquals("llama-3.3-70b-versatile", groqParsed.first().id)
 
-    val elevenModelsJson = """
-      [
-        {"model_id": "eleven_flash_v2_5", "name": "Eleven Flash v2.5", "can_do_text_to_speech": true},
-        {"model_id": "eleven_multilingual_v2", "name": "Eleven Multilingual v2", "can_do_text_to_speech": true}
-      ]
-    """.trimIndent()
-    val elevenParsed = ApiModelUpdater.parseElevenLabsModelsJson(elevenModelsJson)
-    assertEquals(2, elevenParsed.size)
-    assertEquals("eleven_multilingual_v2", elevenParsed.first().id)
-
     assertEquals("gemini-3-flash-preview", ApiModelUpdater.pickLatestGeminiModel(geminiParsed))
     assertEquals(
       "meta-llama/llama-4-scout-17b-16e-instruct",
       ApiModelUpdater.pickLatestGroqModel(groqParsed)
     )
-    assertEquals("eleven_flash_v2_5", ApiModelUpdater.pickLatestElevenLabsModel(elevenParsed))
   }
 
   @Test
@@ -319,8 +308,10 @@ class ExampleUnitTest {
 
   @Test
   fun brainJsonParserAndQuestionGuardsWorkCorrectly() {
-    // Default speech speed must be 95% (0.95f)
-    assertEquals(0.95f, com.example.data.prefs.HumuSettings().ttsRate, 0.001f)
+    // Default speech speed must be 95% (0.95f) and default brain must be Gemini + Groq Hybrid
+    val defaults = com.example.data.prefs.HumuSettings()
+    assertEquals(0.95f, defaults.ttsRate, 0.001f)
+    assertEquals(com.example.data.prefs.BrainEngine.AUTO_HYBRID, defaults.brainEngine)
 
     // Markdown fenced JSON parses cleanly
     val fenced = """

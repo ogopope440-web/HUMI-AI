@@ -17,7 +17,6 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Base64
 import android.util.Log
-import com.example.ai.ApiModelUpdater
 import com.example.data.prefs.GeminiFemaleVoice
 import com.example.data.prefs.GeminiVoiceModel
 import com.example.data.prefs.LanguageMode
@@ -124,9 +123,6 @@ class HumuVoiceManager(private val context: Context) {
     private var geminiVoiceName = GeminiFemaleVoice.ZEPHYR.voiceId
     private var geminiVoiceModel = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId
     private var customGeminiApiKey = ""
-    private var elevenLabsKey = ""
-    private var elevenLabsVoiceId = ""
-    private var elevenLabsModelId = ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL
 
     init {
         initTts()
@@ -146,10 +142,7 @@ class HumuVoiceManager(private val context: Context) {
                     languageMode = currentLanguageMode,
                     geminiVoice = geminiVoiceName,
                     geminiModel = geminiVoiceModel,
-                    customGeminiKey = customGeminiApiKey,
-                    elevenApiKey = elevenLabsKey,
-                    elevenVoice = elevenLabsVoiceId,
-                    elevenModel = elevenLabsModelId
+                    customGeminiKey = customGeminiApiKey
                 )
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -253,10 +246,7 @@ class HumuVoiceManager(private val context: Context) {
         languageMode: LanguageMode,
         geminiVoice: String = geminiVoiceName,
         geminiModel: String = geminiVoiceModel,
-        customGeminiKey: String = customGeminiApiKey,
-        elevenApiKey: String = elevenLabsKey,
-        elevenVoice: String = elevenLabsVoiceId,
-        elevenModel: String = elevenLabsModelId
+        customGeminiKey: String = customGeminiApiKey
     ) {
         currentPitch = pitch
         currentRate = rate
@@ -266,9 +256,6 @@ class HumuVoiceManager(private val context: Context) {
         geminiVoiceName = geminiVoice.trim()
         geminiVoiceModel = geminiModel.trim().ifBlank { GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId }
         customGeminiApiKey = customGeminiKey.trim()
-        elevenLabsKey = elevenApiKey.trim()
-        elevenLabsVoiceId = elevenVoice.trim()
-        elevenLabsModelId = ApiModelUpdater.normalizeElevenLabsModel(elevenModel)
         activeVoiceKey = ""
 
         val engine = tts ?: return
@@ -431,32 +418,7 @@ class HumuVoiceManager(private val context: Context) {
         onSpeechFinishedCallback = onCompleted
         _activeSpokenText.value = clean
 
-        // 1. ElevenLabs Female Voice (highest priority if configured)
-        if (elevenLabsKey.isNotBlank() && elevenLabsVoiceId.isNotBlank()) {
-            _isSpeaking.value = true
-            cloudVoiceJob = scope.launch {
-                val played = trySpeakWithElevenLabs(clean, elevenLabsKey, elevenLabsVoiceId, token)
-                if (!played && activeCompletionToken == token) {
-                    val geminiPlayed = if (
-                        geminiVoiceName.isNotBlank() &&
-                        geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId &&
-                        isNetworkAvailable()
-                    ) {
-                        trySpeakWithGeminiFemaleVoice(clean, geminiVoiceName, token)
-                    } else false
-                    if (!geminiPlayed && activeCompletionToken == token) {
-                        withContext(Dispatchers.Main) {
-                            if (activeCompletionToken == token) {
-                                speakWithGoogleOnlineFemaleTts(clean, languageMode, token)
-                            }
-                        }
-                    }
-                }
-            }
-            return
-        }
-
-        // 2. Gemini Native Studio Female Voice (Zephyr / Aoede / Kore / Leda / ...) when online
+        // 1. Gemini Native Studio Female Voice (Zephyr / Aoede / Kore / Leda / ...) when online
         if (
             geminiVoiceName.isNotBlank() &&
             geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId &&
@@ -476,7 +438,7 @@ class HumuVoiceManager(private val context: Context) {
             return
         }
 
-        // 3. Google Online Neural Female TTS (strictly filtered female, online voices preferred)
+        // 2. Google Online Neural Female TTS (strictly filtered female, online voices preferred)
         speakWithGoogleOnlineFemaleTts(clean, languageMode, token)
     }
 
@@ -542,15 +504,15 @@ class HumuVoiceManager(private val context: Context) {
 
         // Try user's Custom Gemini REST key first if provided
         if (customGeminiApiKey.isNotBlank()) {
-            val restCandidates = listOf(preferred, "gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview").distinct()
+            val restCandidates = listOf(preferred, "gemini-2.5-flash-preview-tts").distinct()
             val restAudio = trySynthesizeGeminiRestAudio(text, customGeminiApiKey, safeVoice, restCandidates)
             if (restAudio != null) {
                 _activeVoiceStatus.value = "Gemini Studio Female • $safeVoice (${restAudio.third})"
                 return playEncodedOrPcmAudio(restAudio.first, restAudio.second, token)
             }
         }
-        // Built-in Firebase AI Logic TTS (try preferred model then fallback model)
-        val firebaseCandidates = listOf(preferred, "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts").distinct()
+        // Built-in Firebase AI Logic TTS (try preferred model then fast fallback model)
+        val firebaseCandidates = listOf(preferred, "gemini-2.5-flash-preview-tts").distinct()
         for (modelId in firebaseCandidates) {
             val firebaseAudio = trySynthesizeFirebaseAiAudio(text, safeVoice, modelId)
             if (firebaseAudio != null) {
@@ -576,7 +538,7 @@ class HumuVoiceManager(private val context: Context) {
                     speechConfig = SpeechConfig(GeminiAiVoice(voiceName))
                 }
             )
-            val response = withTimeout(11_000L) {
+            val response = withTimeout(5_500L) {
                 ttsModel.generateContent(text)
             }
             val audioPart = response.inlineDataParts.firstOrNull {
@@ -663,36 +625,6 @@ class HumuVoiceManager(private val context: Context) {
             }
         }
         return null
-    }
-
-    private fun trySpeakWithElevenLabs(text: String, apiKey: String, voiceId: String, token: Long): Boolean {
-        return try {
-            val payload = JSONObject().apply {
-                put("text", text)
-                put("model_id", elevenLabsModelId.ifBlank { ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL })
-                put("voice_settings", JSONObject().apply {
-                    put("stability", 0.45)
-                    put("similarity_boost", 0.78)
-                })
-            }.toString()
-
-            val request = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId?optimize_streaming_latency=3&output_format=mp3_22050_32")
-                .header("xi-api-key", apiKey.trim())
-                .header("Accept", "audio/mpeg")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return false
-                val bytes = response.body?.bytes() ?: return false
-                _activeVoiceStatus.value = "ElevenLabs Female • ${elevenLabsModelId.ifBlank { ApiModelUpdater.DEFAULT_ELEVENLABS_MODEL }}"
-                playEncodedOrPcmAudio(bytes, "audio/mpeg", token)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "ElevenLabs TTS failed, falling back", e)
-            false
-        }
     }
 
     private fun playEncodedOrPcmAudio(rawBytes: ByteArray, mimeType: String?, token: Long): Boolean {
@@ -856,10 +788,10 @@ class HumuVoiceManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageMode.speechLocale)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    // Balanced crisp end-of-speech thresholds: catches full Bengali sentences without slow lag
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 450L)
+                    // Snappy end-of-speech thresholds so HUMU answers right when Boss finishes speaking
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 400L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
                     if (preferOffline) {
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     }

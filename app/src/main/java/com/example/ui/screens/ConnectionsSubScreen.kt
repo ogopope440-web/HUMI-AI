@@ -60,13 +60,11 @@ import androidx.compose.ui.unit.dp
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.data.prefs.BrainEngine
-import com.example.data.prefs.ElevenLabsVoice
 import com.example.data.prefs.HumuSettings
 
 private enum class ModelPickerTarget {
     GEMINI,
-    GROQ,
-    ELEVENLABS
+    GROQ
 }
 
 @Composable
@@ -74,7 +72,6 @@ fun ConnectionsSubScreen(
     settings: HumuSettings,
     geminiModels: List<ApiModelOption>,
     groqModels: List<ApiModelOption>,
-    elevenLabsModels: List<ApiModelOption>,
     isRefreshingModels: Boolean,
     testingProvider: String?,
     providerTestResults: Map<String, ApiKeyTestResult>,
@@ -83,12 +80,9 @@ fun ConnectionsSubScreen(
     onSetBrainEngine: (BrainEngine) -> Unit,
     onSaveCustomGemini: (String, String) -> Unit,
     onSaveGroq: (String, String) -> Unit,
-    onSaveElevenLabs: (String, String, String) -> Unit,
     onRefreshGeminiModels: (String) -> Unit,
     onRefreshGroqModels: (String) -> Unit,
-    onRefreshElevenLabsCatalog: (String) -> Unit,
     onTestApiKey: (BrainEngine, String, String) -> Unit,
-    onTestElevenLabsKey: (String) -> Unit,
     onClearKeyStatus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,8 +93,6 @@ fun ConnectionsSubScreen(
     var geminiModel by remember(settings.customGeminiModel) { mutableStateOf(settings.customGeminiModel) }
     var groqKeys by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
     var groqModel by remember(settings.groqModel) { mutableStateOf(settings.groqModel) }
-    var elevenKey by remember(settings.elevenLabsApiKey) { mutableStateOf(settings.elevenLabsApiKey) }
-    var elevenModel by remember(settings.elevenLabsModel) { mutableStateOf(settings.elevenLabsModel) }
 
     var activePicker by remember { mutableStateOf<ModelPickerTarget?>(null) }
 
@@ -208,14 +200,14 @@ fun ConnectionsSubScreen(
                 )
             }
 
-            // Groq Keys + Test + Live Model Updater Card
+            // Groq Keys + Test + Live Model Updater Card (pairs with Gemini for instant voice speed)
             item {
                 val groqCount = settings.groqApiKey.split(",").map { it.trim() }.count { it.isNotEmpty() }
                 ApiConnectionCard(
-                    title = "Chat - Groq keys",
+                    title = "Speed & Hybrid Brain - Groq keys",
                     isReady = groqCount > 0,
                     statusText = if (groqCount > 0) "$groqCount key${if (groqCount > 1) "s" else ""} ready" else "Add a key",
-                    description = "Fast typed & voice replies. Add several keys separated by commas — tap Test Keys to check every key and latency.",
+                    description = "Powers instant sub-second voice replies combined with Gemini's smart brain. Add one or more keys separated by commas and tap Test Key.",
                     inputValue = groqKeys,
                     onInputChange = { groqKeys = it },
                     placeholder = "Paste your Groq API key(s) (gsk_...)",
@@ -245,46 +237,6 @@ fun ConnectionsSubScreen(
                 )
             }
 
-            // ElevenLabs Key + Test + Live Model & Voice Updater Card
-            item {
-                val hasEleven = settings.elevenLabsApiKey.isNotBlank()
-                ApiConnectionCard(
-                    title = "Voice - ElevenLabs key (optional)",
-                    isReady = hasEleven,
-                    statusText = if (hasEleven) "Key ready" else "Add a key",
-                    description = "Lets HUMU AI speak with ElevenLabs voices & latest speech models. Tap Test Key to verify your key and remaining character quota.",
-                    inputValue = elevenKey,
-                    onInputChange = { elevenKey = it },
-                    placeholder = "Paste your ElevenLabs API key",
-                    modelLabel = "ElevenLabs Model (${elevenLabsModels.size} available)",
-                    modelValue = elevenModel,
-                    onModelValueChange = { elevenModel = it },
-                    onOpenModelPicker = { activePicker = ModelPickerTarget.ELEVENLABS },
-                    onRefreshModels = { onRefreshElevenLabsCatalog(elevenKey) },
-                    isRefreshingModels = isRefreshingModels,
-                    isTesting = testingProvider == "ELEVENLABS",
-                    testResult = providerTestResults["ELEVENLABS"],
-                    saveButtonLabel = "Save & Update",
-                    testButtonLabel = "Test Key",
-                    saveTag = "save_elevenlabs_key_btn",
-                    testTag = "test_elevenlabs_key_btn",
-                    inputTag = "elevenlabs_api_key_input",
-                    modelPickerTag = "elevenlabs_model_picker_btn",
-                    modelRefreshTag = "elevenlabs_model_refresh_btn",
-                    onSave = {
-                        val nextVoice = settings.elevenLabsVoiceId.ifBlank { ElevenLabsVoice.RACHEL.voiceId }
-                        onSaveElevenLabs(elevenKey, if (elevenKey.isBlank()) "" else nextVoice, elevenModel)
-                    },
-                    onTest = { onTestElevenLabsKey(elevenKey) },
-                    linkLabel = "Get a key at ElevenLabs",
-                    onLinkClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://elevenlabs.io/")))
-                        }
-                    }
-                )
-            }
-
             if (!keyTestStatus.isNullOrBlank()) {
                 item {
                     Surface(
@@ -308,7 +260,6 @@ fun ConnectionsSubScreen(
         val (title, options, selectedId) = when (target) {
             ModelPickerTarget.GEMINI -> Triple("Select Gemini Model", geminiModels, geminiModel)
             ModelPickerTarget.GROQ -> Triple("Select Groq Model", groqModels, groqModel)
-            ModelPickerTarget.ELEVENLABS -> Triple("Select ElevenLabs Model", elevenLabsModels, elevenModel)
         }
         ModelSelectionDialog(
             title = title,
@@ -319,7 +270,6 @@ fun ConnectionsSubScreen(
                 when (target) {
                     ModelPickerTarget.GEMINI -> onRefreshGeminiModels(geminiKey)
                     ModelPickerTarget.GROQ -> onRefreshGroqModels(groqKeys)
-                    ModelPickerTarget.ELEVENLABS -> onRefreshElevenLabsCatalog(elevenKey)
                 }
             },
             onSelect = { chosenId ->
@@ -331,13 +281,6 @@ fun ConnectionsSubScreen(
                     ModelPickerTarget.GROQ -> {
                         groqModel = chosenId
                         if (groqKeys.isNotBlank()) onSaveGroq(groqKeys, chosenId)
-                    }
-                    ModelPickerTarget.ELEVENLABS -> {
-                        elevenModel = chosenId
-                        if (elevenKey.isNotBlank()) {
-                            val voiceId = settings.elevenLabsVoiceId.ifBlank { ElevenLabsVoice.RACHEL.voiceId }
-                            onSaveElevenLabs(elevenKey, voiceId, chosenId)
-                        }
                     }
                 }
                 activePicker = null
