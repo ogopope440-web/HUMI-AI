@@ -6,9 +6,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.ApiModelUpdater
+import com.example.security.AndroidKeystoreSecretProtector
+import com.example.security.KeyProtector
+import com.example.security.SecretSanitizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -149,6 +153,12 @@ data class HumuSettings(
     val customGeminiModel: String = ApiModelUpdater.DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
     val groqModel: String = ApiModelUpdater.DEFAULT_GROQ_MODEL,
+    val customOpenAiBaseUrl: String = "",
+    val requestTimeoutSec: Int = 15,
+    val temperature: Float = 0.55f,
+    val maxOutputTokens: Int = 850,
+    val chatRetentionLimit: Int = 120,
+    val notificationAllowlist: Set<String> = emptySet(),
     val geminiVoiceName: String = GeminiFemaleVoice.ZEPHYR.voiceId,
     val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_AUTO.modelId,
     val humanVoiceInChat: Boolean = true,
@@ -162,7 +172,10 @@ data class HumuSettings(
     val checkInRemindersEnabled: Boolean = true
 )
 
-class HumuPreferencesRepository(private val context: Context) {
+class HumuPreferencesRepository(
+    private val context: Context,
+    private val secretProtector: KeyProtector = AndroidKeystoreSecretProtector()
+) {
 
     private object Keys {
         val BOSS_NAME = stringPreferencesKey("boss_name")
@@ -175,6 +188,12 @@ class HumuPreferencesRepository(private val context: Context) {
         val CUSTOM_GEMINI_MODEL = stringPreferencesKey("custom_gemini_model")
         val GROQ_KEY = stringPreferencesKey("groq_key")
         val GROQ_MODEL = stringPreferencesKey("groq_model")
+        val CUSTOM_BASE_URL = stringPreferencesKey("custom_openai_base_url")
+        val REQUEST_TIMEOUT_SEC = intPreferencesKey("request_timeout_sec")
+        val MODEL_TEMPERATURE = floatPreferencesKey("model_temperature")
+        val MAX_OUTPUT_TOKENS = intPreferencesKey("max_output_tokens")
+        val CHAT_RETENTION_LIMIT = intPreferencesKey("chat_retention_limit")
+        val NOTIFICATION_ALLOWLIST = stringPreferencesKey("notification_allowlist")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
         val GEMINI_VOICE_MODEL = stringPreferencesKey("gemini_voice_model")
         val HUMAN_VOICE_IN_CHAT = booleanPreferencesKey("human_voice_in_chat")
@@ -214,6 +233,13 @@ class HumuPreferencesRepository(private val context: Context) {
             prefs[Keys.HUMAN_VOICE_IN_CHAT] ?: true
         }
 
+        val allowlist = prefs[Keys.NOTIFICATION_ALLOWLIST]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+
         HumuSettings(
             bossName = prefs[Keys.BOSS_NAME]?.takeIf { it.isNotBlank() } ?: "Rakib Mahmud",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
@@ -224,10 +250,16 @@ class HumuPreferencesRepository(private val context: Context) {
             personalityMode = PersonalityMode.fromStored(prefs[Keys.PERSONALITY]),
             responseStyle = prefs[Keys.RESPONSE_STYLE]?.let { runCatching { ResponseStyle.valueOf(it) }.getOrNull() }
                 ?: ResponseStyle.BALANCED,
-            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_KEY] ?: "",
+            customGeminiApiKey = secretProtector.unprotect(prefs[Keys.CUSTOM_GEMINI_KEY].orEmpty()),
             customGeminiModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(prefs[Keys.CUSTOM_GEMINI_MODEL] ?: ""),
-            groqApiKey = prefs[Keys.GROQ_KEY] ?: "",
+            groqApiKey = secretProtector.unprotect(prefs[Keys.GROQ_KEY].orEmpty()),
             groqModel = ApiModelUpdater.migrateGroqModelIfDeprecated(prefs[Keys.GROQ_MODEL] ?: ""),
+            customOpenAiBaseUrl = prefs[Keys.CUSTOM_BASE_URL].orEmpty(),
+            requestTimeoutSec = (prefs[Keys.REQUEST_TIMEOUT_SEC] ?: 15).coerceIn(5, 60),
+            temperature = (prefs[Keys.MODEL_TEMPERATURE] ?: 0.55f).coerceIn(0.0f, 1.2f),
+            maxOutputTokens = (prefs[Keys.MAX_OUTPUT_TOKENS] ?: 850).coerceIn(128, 4096),
+            chatRetentionLimit = (prefs[Keys.CHAT_RETENTION_LIMIT] ?: 120).coerceIn(0, 1000),
+            notificationAllowlist = allowlist,
             geminiVoiceName = resolvedGeminiVoice,
             geminiVoiceModel = resolvedVoiceModel,
             humanVoiceInChat = resolvedHumanVoice,
@@ -248,6 +280,19 @@ class HumuPreferencesRepository(private val context: Context) {
             heyHumuEnabled = prefs[Keys.HEY_HUMU] ?: false,
             checkInRemindersEnabled = prefs[Keys.CHECKIN_REMINDERS] ?: true
         )
+    }
+
+    suspend fun migratePlaintextSecretsIfNeeded() {
+        context.dataStore.edit { prefs ->
+            val rawGemini = prefs[Keys.CUSTOM_GEMINI_KEY].orEmpty()
+            if (rawGemini.isNotBlank() && !AndroidKeystoreSecretProtector.isEncryptedPayload(rawGemini)) {
+                prefs[Keys.CUSTOM_GEMINI_KEY] = secretProtector.protect(rawGemini)
+            }
+            val rawGroq = prefs[Keys.GROQ_KEY].orEmpty()
+            if (rawGroq.isNotBlank() && !AndroidKeystoreSecretProtector.isEncryptedPayload(rawGroq)) {
+                prefs[Keys.GROQ_KEY] = secretProtector.protect(rawGroq)
+            }
+        }
     }
 
     suspend fun updateThemeMode(mode: ThemeMode) {
@@ -274,16 +319,58 @@ class HumuPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateCustomGeminiConfig(apiKey: String, model: String) {
+        val cleanKey = apiKey.trim()
         context.dataStore.edit {
-            it[Keys.CUSTOM_GEMINI_KEY] = apiKey.trim()
+            it[Keys.CUSTOM_GEMINI_KEY] = if (cleanKey.isEmpty()) "" else secretProtector.protect(cleanKey)
             it[Keys.CUSTOM_GEMINI_MODEL] = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
         }
     }
 
     suspend fun updateGroqConfig(apiKey: String, model: String) {
+        val cleanKey = apiKey.trim()
         context.dataStore.edit {
-            it[Keys.GROQ_KEY] = apiKey.trim()
+            it[Keys.GROQ_KEY] = if (cleanKey.isEmpty()) "" else secretProtector.protect(cleanKey)
             it[Keys.GROQ_MODEL] = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+        }
+    }
+
+    suspend fun clearAllApiKeys() {
+        context.dataStore.edit {
+            it.remove(Keys.CUSTOM_GEMINI_KEY)
+            it.remove(Keys.GROQ_KEY)
+        }
+    }
+
+    suspend fun updateNetworkAndModelParams(
+        baseUrl: String,
+        timeoutSec: Int,
+        temperature: Float,
+        maxOutputTokens: Int
+    ) {
+        val cleanUrl = if (baseUrl.isBlank()) "" else {
+            SecretSanitizer.validateHttpsBaseUrl(baseUrl) ?: ""
+        }
+        context.dataStore.edit {
+            it[Keys.CUSTOM_BASE_URL] = cleanUrl
+            it[Keys.REQUEST_TIMEOUT_SEC] = timeoutSec.coerceIn(5, 60)
+            it[Keys.MODEL_TEMPERATURE] = temperature.coerceIn(0.0f, 1.2f)
+            it[Keys.MAX_OUTPUT_TOKENS] = maxOutputTokens.coerceIn(128, 4096)
+        }
+    }
+
+    suspend fun updateRetentionLimit(limit: Int) {
+        context.dataStore.edit {
+            it[Keys.CHAT_RETENTION_LIMIT] = limit.coerceIn(0, 1000)
+        }
+    }
+
+    suspend fun updateNotificationAllowlist(packages: Set<String>) {
+        context.dataStore.edit {
+            it[Keys.NOTIFICATION_ALLOWLIST] = packages
+                .map { pkg -> pkg.trim() }
+                .filter { pkg -> pkg.isNotEmpty() }
+                .sorted()
+                .joinToString(",")
         }
     }
 

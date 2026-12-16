@@ -22,9 +22,14 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.PendingActionConfirmation
 import com.example.data.prefs.HumuSettings
 import com.example.data.prefs.LanguageMode
 import com.example.ui.components.HumuPlanetOrb
@@ -67,7 +73,14 @@ fun VoiceOrbScreen(
     onEndSession: () -> Unit,
     onMinimize: () -> Unit,
     onOpenAccessibility: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVoicePaused: Boolean = false,
+    pendingConfirmation: PendingActionConfirmation? = null,
+    onPauseVoice: () -> Unit = {},
+    onResumeVoice: () -> Unit = {},
+    onStopVoice: () -> Unit = {},
+    onConfirmAction: () -> Unit = {},
+    onCancelAction: () -> Unit = {}
 ) {
     BackHandler { onMinimize() }
 
@@ -251,6 +264,108 @@ fun VoiceOrbScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
+
+                if (isSpeaking || isVoicePaused) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { if (isVoicePaused) onResumeVoice() else onPauseVoice() },
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF1E224A),
+                            modifier = Modifier.testTag("orb_tts_pause_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isVoicePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isVoicePaused) (if (useBn) "চালু করুন" else "Resume") else (if (useBn) "পজ" else "Pause"),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = onStopVoice,
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF33203A),
+                            modifier = Modifier.testTag("orb_tts_stop_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFF8E8E),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (useBn) "থামান" else "Stop TTS",
+                                    color = Color(0xFFFFB4B4),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (pendingConfirmation != null) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xFF1B1E44),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (useBn) pendingConfirmation.titleBn else pendingConfirmation.titleEn,
+                                color = Color(0xFFFFD56B),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (useBn) pendingConfirmation.summaryBn else pendingConfirmation.summaryEn,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onCancelAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("orb_cancel_action_btn")
+                                ) {
+                                    Text(if (useBn) "বাতিল" else "Cancel", color = Color.White)
+                                }
+                                Button(
+                                    onClick = onConfirmAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("orb_confirm_action_btn")
+                                ) {
+                                    Text(if (useBn) "কনফার্ম" else "Confirm")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if (!isAccessibilityConnected) {
                     Surface(

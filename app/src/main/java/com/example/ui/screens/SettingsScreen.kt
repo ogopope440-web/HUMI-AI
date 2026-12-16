@@ -8,22 +8,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
@@ -36,12 +41,17 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.ai.ActionSafetyPolicy
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.data.prefs.BrainEngine
@@ -74,6 +85,7 @@ import com.example.data.prefs.LanguageMode
 import com.example.data.prefs.PersonalityMode
 import com.example.data.prefs.ResponseStyle
 import com.example.data.prefs.ThemeMode
+import com.example.device.InstalledAppInfo
 import com.example.service.HumuNotificationListenerService
 import com.example.voice.VoiceOption
 
@@ -82,6 +94,7 @@ private enum class SettingsDestination {
     CONNECTIONS
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: HumuSettings,
@@ -127,7 +140,17 @@ fun SettingsScreen(
     onClearChatHistory: () -> Unit,
     onClearMemories: () -> Unit,
     onRequestPhonePermissions: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    installedApps: List<InstalledAppInfo> = emptyList(),
+    onClearAllApiKeys: () -> Unit = {},
+    onUpdateNetworkParams: (String, Int, Float, Int) -> Unit = { _, _, _, _ -> },
+    onUpdateRetentionLimit: (Int) -> Unit = {},
+    onUpdateNotificationAllowlist: (Set<String>) -> Unit = {},
+    onExportChat: () -> Unit = {},
+    onSaveAndTestApiKey: (BrainEngine, String, String) -> Unit = { engine, key, model ->
+        if (engine == BrainEngine.GROQ_FAST) onSaveGroq(key, model) else onSaveCustomGemini(key, model)
+        onTestApiKey(engine, key, model)
+    }
 ) {
     val context = LocalContext.current
     var destination by remember { mutableStateOf(SettingsDestination.HUB) }
@@ -142,6 +165,9 @@ fun SettingsScreen(
     var showVoiceModelDialog by remember { mutableStateOf(false) }
     var showSpeedVolumeDialog by remember { mutableStateOf(false) }
     var showBrainModelDialog by remember { mutableStateOf(false) }
+    var showSupportedActionsDialog by remember { mutableStateOf(false) }
+    var showAllowlistDialog by remember { mutableStateOf(false) }
+    var pendingDestructiveConfirm by remember { mutableStateOf<String?>(null) }
 
     if (destination == SettingsDestination.CONNECTIONS) {
         ConnectionsSubScreen(
@@ -160,6 +186,9 @@ fun SettingsScreen(
             onRefreshGroqModels = onRefreshGroqModels,
             onTestApiKey = onTestApiKey,
             onClearKeyStatus = onClearKeyStatus,
+            onClearAllKeys = onClearAllApiKeys,
+            onUpdateNetworkParams = onUpdateNetworkParams,
+            onSaveAndTestApiKey = onSaveAndTestApiKey,
             modifier = modifier
         )
         return
@@ -224,7 +253,7 @@ fun SettingsScreen(
                         SettingsRowItem(
                             icon = Icons.Rounded.Key,
                             title = "Connections",
-                            subtitle = "Gemini & Groq hybrid brain keys",
+                            subtitle = "Encrypted Gemini & Groq keys, custom URL & params",
                             badgeText = if (connectionsReady) "Ready" else "Setup",
                             badgeColor = if (connectionsReady) Color(0xFF0E4A42) else Color(0xFF4B3715),
                             badgeTextColor = if (connectionsReady) Color(0xFF39E5B6) else Color(0xFFFFC15A),
@@ -258,8 +287,8 @@ fun SettingsScreen(
                         SettingsRowDivider()
                         SettingsRowItem(
                             icon = Icons.AutoMirrored.Rounded.Chat,
-                            title = "Chats & memory",
-                            subtitle = "$savedChatsCount chats • $savedMemoriesCount agent memories",
+                            title = "Chats, retention & memory",
+                            subtitle = "$savedChatsCount chats • $savedMemoriesCount memories • Export",
                             tag = "settings_memory_row",
                             onClick = { showMemoryDialog = true }
                         )
@@ -267,7 +296,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. HOW SHE SOUNDS (Female-only, Human-like voice in chat ON by default)
+            // 2. HOW SHE SOUNDS
             item {
                 SettingsSectionHeader(
                     title = "HOW SHE SOUNDS",
@@ -342,7 +371,10 @@ fun SettingsScreen(
 
             // 3. LISTENING
             item {
-                SettingsSectionHeader(title = "LISTENING")
+                SettingsSectionHeader(
+                    title = "LISTENING",
+                    rightCaption = "Push-to-talk default"
+                )
             }
 
             item {
@@ -351,7 +383,7 @@ fun SettingsScreen(
                         SettingsSwitchRow(
                             icon = Icons.Rounded.Hearing,
                             title = "Listen when the app opens",
-                            subtitle = "Starts listening as soon as you open HUMU AI",
+                            subtitle = "Optional auto-listen on launch (off by default)",
                             checked = settings.autoListenOnOpen,
                             tag = "auto_listen_switch",
                             onCheckedChange = onSetAutoListenOnOpen
@@ -359,8 +391,8 @@ fun SettingsScreen(
                         SettingsRowDivider()
                         SettingsSwitchRow(
                             icon = Icons.Rounded.Mic,
-                            title = "Hey HUMU",
-                            subtitle = "Wakes up when you say it, even when the app is closed",
+                            title = "Hey HUMU (opt-in wake word)",
+                            subtitle = "Shows persistent mic notification while active; battery optimization may pause background listening",
                             checked = settings.heyHumuEnabled,
                             tag = "hey_humu_switch",
                             onCheckedChange = { wantOn ->
@@ -374,9 +406,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. PHONE CONTROL (Exact 4 items matching Arifa design)
+            // 4. PHONE CONTROL
             item {
-                SettingsSectionHeader(title = "PHONE CONTROL")
+                SettingsSectionHeader(
+                    title = "PHONE CONTROL",
+                    rightCaption = "Opt-in permissions"
+                )
             }
 
             item {
@@ -386,9 +421,9 @@ fun SettingsScreen(
                             icon = Icons.Rounded.TouchApp,
                             title = "Screen control",
                             subtitle = if (isAccessibilityConnected) {
-                                "On"
+                                "On — scrolls, reads & taps on your command"
                             } else {
-                                "Off - tap to turn on in Accessibility"
+                                "Off — tap to turn on in Android Accessibility"
                             },
                             tag = "phone_control_screen_row",
                             onClick = { HumuAccessibilityBridge.openAccessibilitySettings(context) }
@@ -398,12 +433,24 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Notifications,
                             title = "Notification access (Phone monitor)",
                             subtitle = if (isNotificationAccessEnabled) {
-                                "On"
+                                "On — respects allowlist below"
                             } else {
-                                "Off - tap to allow monitoring when busy"
+                                "Off — opt-in Android Notification Access"
                             },
                             tag = "phone_control_notification_row",
                             onClick = { HumuNotificationListenerService.openSettings(context) }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowItem(
+                            icon = Icons.Rounded.Checklist,
+                            title = "Notification monitor allowlist",
+                            subtitle = if (settings.notificationAllowlist.isEmpty()) {
+                                "No apps allowed (most private)"
+                            } else {
+                                "${settings.notificationAllowlist.size} app(s) allowed"
+                            },
+                            tag = "phone_control_allowlist_row",
+                            onClick = { showAllowlistDialog = true }
                         )
                         SettingsRowDivider()
                         SettingsRowItem(
@@ -422,8 +469,8 @@ fun SettingsScreen(
                         SettingsRowDivider()
                         SettingsRowItem(
                             icon = Icons.Rounded.Person,
-                            title = "Contacts & Phone access",
-                            subtitle = if (hasPhonePermissions) "On" else "Off - tap to allow",
+                            title = "Contacts & Mic access",
+                            subtitle = if (hasPhonePermissions) "Granted" else "Tap to grant Mic & Contacts",
                             tag = "phone_control_contacts_row",
                             onClick = onRequestPhonePermissions
                         )
@@ -469,13 +516,23 @@ fun SettingsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SettingsGroupCard {
-                        SettingsRowItem(
-                            icon = Icons.Rounded.Tune,
-                            title = "Brain model",
-                            subtitle = settings.brainEngine.shortLabel,
-                            tag = "advanced_brain_model_row",
-                            onClick = { showBrainModelDialog = true }
-                        )
+                        Column {
+                            SettingsRowItem(
+                                icon = Icons.Rounded.Tune,
+                                title = "Brain model",
+                                subtitle = settings.brainEngine.shortLabel,
+                                tag = "advanced_brain_model_row",
+                                onClick = { showBrainModelDialog = true }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowItem(
+                                icon = Icons.Rounded.Security,
+                                title = "Supported actions & OS limits",
+                                subtitle = "Confirmation policy & Android platform limits",
+                                tag = "settings_supported_actions_row",
+                                onClick = { showSupportedActionsDialog = true }
+                            )
+                        }
                     }
 
                     OutlinedButton(
@@ -528,7 +585,7 @@ fun SettingsScreen(
                     SettingsRowItem(
                         icon = Icons.Rounded.Info,
                         title = "Privacy & about",
-                        subtitle = "HUMU AI • Built for ${settings.bossName}",
+                        subtitle = "HUMU AI • Encrypted local storage",
                         tag = "settings_about_row",
                         onClick = { showAboutDialog = true }
                     )
@@ -652,10 +709,11 @@ fun SettingsScreen(
     if (showMemoryDialog) {
         var bossInput by remember { mutableStateOf(settings.bossName) }
         var reminders by remember { mutableStateOf(settings.checkInRemindersEnabled) }
+        var retentionLimit by remember { mutableStateOf(settings.chatRetentionLimit) }
 
         AlertDialog(
             onDismissRequest = { showMemoryDialog = false },
-            title = { Text("Chats & Boss Memory") },
+            title = { Text("Chats, Retention & Memory") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
@@ -672,20 +730,35 @@ fun SettingsScreen(
                         Text("Periodic Boss check-ins", modifier = Modifier.weight(1f))
                         Switch(checked = reminders, onCheckedChange = { reminders = it })
                     }
+                    Text("Chat retention limit:", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(50 to "50", 120 to "120", 300 to "300", 0 to "Unlimited").forEach { (limit, label) ->
+                            FilterChip(
+                                selected = retentionLimit == limit,
+                                onClick = { retentionLimit = limit },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
-                            onClearChatHistory()
                             showMemoryDialog = false
+                            onExportChat()
                         },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export Conversation ($savedChatsCount)")
+                    }
+                    OutlinedButton(
+                        onClick = { pendingDestructiveConfirm = "CHATS" },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Clear Saved Chat History ($savedChatsCount)")
                     }
                     OutlinedButton(
-                        onClick = {
-                            onClearMemories()
-                            showMemoryDialog = false
-                        },
+                        onClick = { pendingDestructiveConfirm = "MEMORIES" },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Clear Agent Memories ($savedMemoriesCount)")
@@ -695,11 +768,143 @@ fun SettingsScreen(
             confirmButton = {
                 Button(onClick = {
                     onUpdateBossProfile(bossInput, reminders)
+                    onUpdateRetentionLimit(retentionLimit)
                     showMemoryDialog = false
                 }) { Text("Save") }
             },
             dismissButton = {
                 TextButton(onClick = { showMemoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDestructiveConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDestructiveConfirm = null },
+            title = {
+                Text(if (target == "CHATS") "Clear Chat History?" else "Clear Agent Memories?")
+            },
+            text = {
+                Text(
+                    if (target == "CHATS") {
+                        "Delete all $savedChatsCount saved conversation messages?"
+                    } else {
+                        "Delete all $savedMemoriesCount remembered facts about you?"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (target == "CHATS") onClearChatHistory() else onClearMemories()
+                    pendingDestructiveConfirm = null
+                    showMemoryDialog = false
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDestructiveConfirm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAllowlistDialog) {
+        var selectedPackages by remember(settings.notificationAllowlist) {
+            mutableStateOf(settings.notificationAllowlist)
+        }
+        val commonMessaging = remember(installedApps) {
+            val prioritized = listOf(
+                "com.whatsapp",
+                "org.telegram.messenger",
+                "com.facebook.orca",
+                "com.google.android.apps.messaging"
+            )
+            val fromDevice = installedApps.map { it.packageName to it.appName }
+            val merged = (fromDevice + prioritized.map { it to it.substringAfterLast('.') })
+                .distinctBy { it.first }
+                .take(30)
+            merged
+        }
+
+        AlertDialog(
+            onDismissRequest = { showAllowlistDialog = false },
+            title = { Text("Notification Monitor Allowlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "HUMU ignores all notifications unless an app is checked here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(commonMessaging, key = { it.first }) { (pkg, label) ->
+                            val checked = pkg in selectedPackages
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedPackages = if (checked) selectedPackages - pkg else selectedPackages + pkg
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isOn ->
+                                        selectedPackages = if (isOn) selectedPackages + pkg else selectedPackages - pkg
+                                    }
+                                )
+                                Column {
+                                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateNotificationAllowlist(selectedPackages)
+                    showAllowlistDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAllowlistDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSupportedActionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSupportedActionsDialog = false },
+            title = { Text("Supported Actions & OS Limits") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(ActionSafetyPolicy.supportedCapabilities) { cap ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = cap.title + if (cap.requiresConfirmation) " (Confirmation Gate)" else "",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(cap.description, style = MaterialTheme.typography.bodySmall)
+                            cap.osLimitationNote?.let { note ->
+                                Text(
+                                    text = "OS Limit: $note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSupportedActionsDialog = false }) { Text("OK") }
             }
         )
     }
@@ -711,7 +916,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     "HUMU AI is a voice-first Bengali & English female personal AI assistant crafted for ${settings.bossName} (Bangladesh).\n\n" +
-                        "All API keys (Gemini & Groq), chat logs, and check-ins are stored locally on your device. Accessibility access is used strictly when you command HUMU to scroll, tap, read, or navigate."
+                        "API keys (Gemini & Groq) are encrypted on-device with Android Keystore AES-256-GCM. Chat history stays locally stored, notification reading is strictly opt-in via allowlist, and external/sensitive actions require explicit confirmation."
                 )
             },
             confirmButton = {

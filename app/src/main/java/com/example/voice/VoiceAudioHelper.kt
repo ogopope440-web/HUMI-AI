@@ -259,4 +259,64 @@ object VoiceAudioHelper {
             bytes[1] == 'g'.code.toByte() &&
             bytes[2] == 'g'.code.toByte() &&
             bytes[3] == 'S'.code.toByte()
+
+    private val WHISPER_HALLUCINATION_PHRASES = setOf(
+        "thank you",
+        "thank you.",
+        "thanks for watching",
+        "thanks for watching.",
+        "thank you for watching",
+        "thank you for watching.",
+        "you",
+        "bye",
+        "bye.",
+        "mbc",
+        "amara.org",
+        "subtitles by"
+    )
+
+    private val SCREEN_QUERY_KEYWORDS = listOf(
+        "স্ক্রিন", "দেখো", "দেখ", "পড়ে", "পড়ো", "পড়", "ক্লিক", "ট্যাপ", "স্ক্রল",
+        "টাইপ", "লিখে দাও", "বাটন", "কি লেখা", "কী লেখা", "নোটিফিকেশন",
+        "screen", "scroll", "tap", "click", "type", "read screen", "what's on", "visible"
+    )
+
+    fun computePcm16Rms(samples: ShortArray, count: Int): Double {
+        if (count <= 0) return 0.0
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val s = samples[i].toDouble()
+            sumSq += s * s
+        }
+        return kotlin.math.sqrt(sumSq / count)
+    }
+
+    fun normalizeRmsToUi(rms: Double): Float {
+        if (rms <= 0.0) return 0f
+        return ((rms - 180.0) / 3600.0).toFloat().coerceIn(0f, 1f)
+    }
+
+    private val whisperMoshiAdapter by lazy {
+        val moshi = com.squareup.moshi.Moshi.Builder().build()
+        val type = com.squareup.moshi.Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        moshi.adapter<Map<String, Any?>>(type)
+    }
+
+    fun parseWhisperTranscriptJson(rawJson: String): String {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsedMap = runCatching { whisperMoshiAdapter.fromJson(trimmed) }.getOrNull()
+        val text = (parsedMap?.get("text") as? String)?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        val lower = text.lowercase()
+        if (lower in WHISPER_HALLUCINATION_PHRASES) return ""
+        if (text.all { !it.isLetterOrDigit() }) return ""
+        return text
+    }
+
+    fun isScreenInspectionQuery(input: String): Boolean {
+        val lower = input.lowercase()
+        return SCREEN_QUERY_KEYWORDS.any { it in lower }
+    }
 }
+

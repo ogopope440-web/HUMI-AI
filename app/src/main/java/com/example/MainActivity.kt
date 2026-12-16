@@ -17,12 +17,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.History
@@ -32,18 +36,24 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -59,6 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.ai.PendingActionConfirmation
 import com.example.ai.configureAppCheck
 import com.example.data.prefs.LanguageMode
 import com.example.service.HumuNotificationListenerService
@@ -70,6 +82,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VoiceOrbScreen
 import com.example.ui.theme.HumuAiTheme
 import com.example.ui.viewmodel.HumuViewModel
+import kotlinx.coroutines.launch
 
 enum class HumuTab(
     val titleEn: String,
@@ -133,6 +146,7 @@ fun HumuMainShell(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
     val isWideScreen = config.screenWidthDp >= 640
 
@@ -145,10 +159,14 @@ fun HumuMainShell(
     val isMicMuted by viewModel.isMicMuted.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val isVoicePaused by viewModel.isVoicePaused.collectAsStateWithLifecycle()
+    val canReplayVoice by viewModel.canReplayVoice.collectAsStateWithLifecycle()
     val activeSpokenText by viewModel.activeSpokenText.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
+    val draftTranscript by viewModel.draftTranscript.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
     val aiTurnState by viewModel.aiTurnState.collectAsStateWithLifecycle()
+    val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceError.collectAsStateWithLifecycle()
     val activeVoiceStatus by viewModel.activeVoiceStatus.collectAsStateWithLifecycle()
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
@@ -166,6 +184,7 @@ fun HumuMainShell(
 
     var currentTab by remember { mutableStateOf(HumuTab.HOME) }
     var showLiveOrbScreen by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     val useBn = settings.languageMode != LanguageMode.ENGLISH
 
     fun checkPhonePermissionsGranted(): Boolean {
@@ -195,6 +214,15 @@ fun HumuMainShell(
         if (granted) {
             showLiveOrbScreen = true
             viewModel.startLiveCall()
+        }
+    }
+
+    val draftMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPhonePermissions = checkPhonePermissionsGranted()
+        if (granted) {
+            viewModel.startVoiceDraftCapture()
         }
     }
 
@@ -291,10 +319,33 @@ fun HumuMainShell(
         }
     }
 
+    val captureEditableDraftMic: () -> Unit = {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            viewModel.startVoiceDraftCapture()
+        } else {
+            draftMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val nextLanguageAction: () -> Unit = {
         val modes = LanguageMode.entries
         val next = modes[(modes.indexOf(settings.languageMode) + 1) % modes.size]
         viewModel.setLanguageMode(next)
+    }
+
+    fun shareExportPayload(payload: String, mimeType: String, subject: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, payload)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, subject))
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -360,7 +411,12 @@ fun HumuMainShell(
                                 onOpenChatTab = { currentTab = HumuTab.CHAT },
                                 onOpenHistoryTab = { currentTab = HumuTab.HISTORY },
                                 onOpenSettingsTab = { currentTab = HumuTab.SETTINGS },
-                                onDismissError = viewModel::dismissError
+                                onDismissError = viewModel::dismissError,
+                                isVoicePaused = isVoicePaused,
+                                onPauseVoice = viewModel::pauseVoice,
+                                onResumeVoice = viewModel::resumeVoice,
+                                onStopVoice = viewModel::stopVoicePlayback,
+                                onRetryLast = viewModel::regenerateLastReply
                             )
                             HumuTab.CHAT -> ChatScreen(
                                 settings = settings,
@@ -372,7 +428,21 @@ fun HumuMainShell(
                                 onTapMic = openVoiceOrbAndListen,
                                 onSpeakText = { text -> viewModel.voiceManager.speak(text, settings.languageMode) },
                                 onClearChat = viewModel::clearChatHistory,
-                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
+                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp),
+                                isVoicePaused = isVoicePaused,
+                                canReplayVoice = canReplayVoice,
+                                partialTranscript = partialTranscript,
+                                draftTranscript = draftTranscript,
+                                voiceError = voiceError,
+                                onConsumeDraft = viewModel::clearDraftTranscript,
+                                onTapDraftMic = captureEditableDraftMic,
+                                onStopGeneration = viewModel::cancelGeneration,
+                                onRegenerateLast = viewModel::regenerateLastReply,
+                                onPauseVoice = viewModel::pauseVoice,
+                                onResumeVoice = viewModel::resumeVoice,
+                                onStopVoice = viewModel::stopVoicePlayback,
+                                onReplayVoice = viewModel::replayLastVoice,
+                                onExportChat = { showExportDialog = true }
                             )
                             HumuTab.HISTORY -> HistoryScreen(
                                 settings = settings,
@@ -383,7 +453,8 @@ fun HumuMainShell(
                                 onOpenChatTab = { currentTab = HumuTab.CHAT },
                                 onDeleteMemory = viewModel::deleteMemory,
                                 onClearHistory = viewModel::clearChatHistory,
-                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
+                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp),
+                                onExportHistory = { showExportDialog = true }
                             )
                             HumuTab.SETTINGS -> SettingsScreen(
                                 settings = settings,
@@ -438,7 +509,14 @@ fun HumuMainShell(
                                     }.toTypedArray()
                                     allPhonePermissionsLauncher.launch(perms)
                                 },
-                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
+                                modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp),
+                                installedApps = installedApps,
+                                onClearAllApiKeys = viewModel::clearAllApiKeys,
+                                onUpdateNetworkParams = viewModel::updateNetworkAndModelParams,
+                                onUpdateRetentionLimit = viewModel::updateRetentionLimit,
+                                onUpdateNotificationAllowlist = viewModel::updateNotificationAllowlist,
+                                onExportChat = { showExportDialog = true },
+                                onSaveAndTestApiKey = viewModel::saveAndTestApiKey
                             )
                         }
                     }
@@ -487,8 +565,123 @@ fun HumuMainShell(
                         (context as? ComponentActivity)?.moveTaskToBack(true)
                     }
                 },
-                onOpenAccessibility = { HumuAccessibilityBridge.openAccessibilitySettings(context) }
+                onOpenAccessibility = { HumuAccessibilityBridge.openAccessibilitySettings(context) },
+                isVoicePaused = isVoicePaused,
+                pendingConfirmation = pendingConfirmation,
+                onPauseVoice = viewModel::pauseVoice,
+                onResumeVoice = viewModel::resumeVoice,
+                onStopVoice = viewModel::stopVoicePlayback,
+                onConfirmAction = viewModel::confirmPendingAction,
+                onCancelAction = viewModel::cancelPendingAction
+            )
+        }
+
+        // Global Confirmation Gate for Sensitive Actions (when VoiceOrbScreen is closed)
+        val pending = pendingConfirmation
+        if (pending != null && !showLiveOrbScreen) {
+            PendingActionConfirmDialog(
+                confirmation = pending,
+                useBn = useBn,
+                onConfirm = viewModel::confirmPendingAction,
+                onCancel = viewModel::cancelPendingAction
+            )
+        }
+
+        if (showExportDialog) {
+            AlertDialog(
+                onDismissRequest = { showExportDialog = false },
+                title = { Text(if (useBn) "কথোপকথন এক্সপোর্ট করুন" else "Export Conversation") },
+                text = {
+                    Text(
+                        if (useBn) {
+                            "কোন ফরম্যাটে শেয়ার বা সংরক্ষণ করতে চান?"
+                        } else {
+                            "Choose a format to share or save via Android Share Sheet:"
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showExportDialog = false
+                        scope.launch {
+                            val txt = viewModel.buildExportTranscriptText()
+                            shareExportPayload(txt, "text/plain", "HUMU AI Conversation Transcript")
+                        }
+                    }) {
+                        Text("Text (.txt)")
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showExportDialog = false
+                            scope.launch {
+                                val json = viewModel.buildExportTranscriptJson()
+                                shareExportPayload(json, "application/json", "HUMU AI Conversation JSON")
+                            }
+                        }) {
+                            Text("JSON")
+                        }
+                        TextButton(onClick = { showExportDialog = false }) {
+                            Text(if (useBn) "বাতিল" else "Cancel")
+                        }
+                    }
+                }
             )
         }
     }
+}
+
+@Composable
+fun PendingActionConfirmDialog(
+    confirmation: PendingActionConfirmation,
+    useBn: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = {
+            Text(
+                text = if (useBn) confirmation.titleBn else confirmation.titleEn,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (useBn) confirmation.summaryBn else confirmation.summaryEn,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = confirmation.previewDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_sensitive_action_btn")
+            ) {
+                Text(if (useBn) "কনফার্ম করুন" else "Confirm")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_sensitive_action_btn")
+            ) {
+                Text(if (useBn) "বাতিল করুন" else "Cancel")
+            }
+        },
+        modifier = Modifier.testTag("pending_action_confirm_dialog")
+    )
 }

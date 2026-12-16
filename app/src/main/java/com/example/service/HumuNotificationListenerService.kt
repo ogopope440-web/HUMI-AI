@@ -33,9 +33,11 @@ class HumuNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val item = sbn ?: return
         if (item.packageName == packageName) return
+        val allowed = _allowedPackages.value
+        if (allowed.isEmpty() || item.packageName !in allowed) return
         val extras = item.notification?.extras ?: return
-        val title = extras.getCharSequence("android.title")?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence("android.text")?.toString()?.trim().orEmpty()
+        val title = extras.getCharSequence("android.title")?.toString()?.trim()?.take(80).orEmpty()
+        val text = extras.getCharSequence("android.text")?.toString()?.trim()?.take(180).orEmpty()
         if (title.isBlank() && text.isBlank()) return
 
         val entry = MonitoredNotification(
@@ -51,8 +53,23 @@ class HumuNotificationListenerService : NotificationListenerService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+        private val _allowedPackages = MutableStateFlow<Set<String>>(emptySet())
+
         private val _recentNotifications = MutableStateFlow<List<MonitoredNotification>>(emptyList())
         val recentNotifications: StateFlow<List<MonitoredNotification>> = _recentNotifications.asStateFlow()
+
+        fun updateAllowlist(packages: Set<String>) {
+            _allowedPackages.value = packages
+            if (packages.isEmpty()) {
+                _recentNotifications.value = emptyList()
+            } else {
+                _recentNotifications.value = _recentNotifications.value.filter { it.packageName in packages }
+            }
+        }
+
+        fun clearRecentNotifications() {
+            _recentNotifications.value = emptyList()
+        }
 
         fun isEnabled(context: Context): Boolean {
             if (_isConnected.value) return true

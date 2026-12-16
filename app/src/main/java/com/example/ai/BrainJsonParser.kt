@@ -40,11 +40,11 @@ object BrainJsonParser {
                 for (item in stepsArr.take(4)) {
                     val stepMap = item as? Map<*, *> ?: continue
                     val type = normalizeActionType((stepMap["actionType"] as? String).orEmpty())
-                    if (type.isNotBlank() && type != "none") {
+                    if (type.isNotBlank() && type != "none" && ActionSafetyPolicy.isAllowedAction(type)) {
                         actionsList += HumuAction(
                             type = type,
-                            target = (stepMap["actionTarget"] as? String)?.trim().orEmpty(),
-                            extra = (stepMap["actionExtra"] as? String)?.trim().orEmpty()
+                            target = (stepMap["actionTarget"] as? String)?.trim()?.take(300).orEmpty(),
+                            extra = (stepMap["actionExtra"] as? String)?.trim()?.take(600).orEmpty()
                         )
                     }
                 }
@@ -52,11 +52,11 @@ object BrainJsonParser {
 
             if (actionsList.isEmpty()) {
                 val actionType = normalizeActionType((jsonMap["actionType"] as? String).orEmpty())
-                if (actionType.isNotBlank() && actionType != "none") {
+                if (actionType.isNotBlank() && actionType != "none" && ActionSafetyPolicy.isAllowedAction(actionType)) {
                     actionsList += HumuAction(
                         type = actionType,
-                        target = (jsonMap["actionTarget"] as? String)?.trim().orEmpty(),
-                        extra = (jsonMap["actionExtra"] as? String)?.trim().orEmpty()
+                        target = (jsonMap["actionTarget"] as? String)?.trim()?.take(300).orEmpty(),
+                        extra = (jsonMap["actionExtra"] as? String)?.trim()?.take(600).orEmpty()
                     )
                 }
             }

@@ -39,8 +39,11 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AssistChip
@@ -110,7 +113,12 @@ fun HomeScreen(
     onOpenHistoryTab: () -> Unit,
     onOpenSettingsTab: () -> Unit,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVoicePaused: Boolean = false,
+    onPauseVoice: () -> Unit = {},
+    onResumeVoice: () -> Unit = {},
+    onStopVoice: () -> Unit = {},
+    onRetryLast: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val useBn = settings.languageMode != LanguageMode.ENGLISH
@@ -307,6 +315,35 @@ fun HomeScreen(
                 )
             }
 
+            if (isSpeaking || isVoicePaused) {
+                Row(
+                    modifier = Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AssistChip(
+                        onClick = { if (isVoicePaused) onResumeVoice() else onPauseVoice() },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isVoicePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(if (isVoicePaused) (if (useBn) "চালু" else "Resume") else (if (useBn) "পজ" else "Pause")) },
+                        modifier = Modifier.testTag("home_tts_pause_btn")
+                    )
+                    AssistChip(
+                        onClick = onStopVoice,
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(if (useBn) "থামান" else "Stop") },
+                        modifier = Modifier.testTag("home_tts_stop_btn")
+                    )
+                }
+            }
+
             if (!voiceError.isNullOrBlank() || aiTurnState is AiTurnState.Error) {
                 val err = voiceError ?: (aiTurnState as? AiTurnState.Error)?.message.orEmpty()
                 Row(
@@ -320,10 +357,18 @@ fun HomeScreen(
                         text = err,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.tertiary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (aiTurnState is AiTurnState.Error) {
+                        TextButton(
+                            onClick = onRetryLast,
+                            modifier = Modifier.testTag("home_retry_btn")
+                        ) {
+                            Text(if (useBn) "আবার" else "Retry")
+                        }
+                    }
                     TextButton(onClick = onDismissError) { Text("OK") }
                 }
             }

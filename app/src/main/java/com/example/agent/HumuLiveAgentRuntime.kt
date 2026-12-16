@@ -8,11 +8,15 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.accessibility.HumuAccessibilityBridge
+import com.example.ai.ActionSafetyPolicy
+import com.example.ai.AiProviderException
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.ai.ApiModelUpdater
 import com.example.ai.HumuAction
 import com.example.ai.HumuBrainRepository
+import com.example.ai.PendingActionConfirmation
+import com.example.ai.VoiceConfirmDecision
 import com.example.checkin.CheckInScheduler
 import com.example.data.db.AgentMemoryEntity
 import com.example.data.db.ChatMessageEntity
@@ -30,7 +34,9 @@ import com.example.data.prefs.ThemeMode
 import com.example.device.DeviceActionResult
 import com.example.device.DeviceController
 import com.example.device.InstalledAppInfo
+import com.example.security.SecretSanitizer
 import com.example.service.HumuBackgroundVoiceService
+import com.example.service.HumuNotificationListenerService
 import com.example.ui.viewmodel.AiTurnState
 import com.example.voice.HumuVoiceManager
 import com.example.voice.VoiceAudioHelper
@@ -49,6 +55,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Application-scoped live voice agent runtime shared seamlessly across:
@@ -84,6 +96,8 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     val isListening: StateFlow<Boolean> = voiceManager.isListening
     val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
+    val isVoicePaused: StateFlow<Boolean> = voiceManager.isPaused
+    val canReplayVoice: StateFlow<Boolean> = voiceManager.canReplay
     val activeSpokenText: StateFlow<String> = voiceManager.activeSpokenText
     val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
     val rmsLevel: StateFlow<Float> = voiceManager.rmsLevel
@@ -102,6 +116,12 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     private val _aiTurnState = MutableStateFlow<AiTurnState>(AiTurnState.Idle)
     val aiTurnState: StateFlow<AiTurnState> = _aiTurnState.asStateFlow()
+
+    private val _pendingConfirmation = MutableStateFlow<PendingActionConfirmation?>(null)
+    val pendingConfirmation: StateFlow<PendingActionConfirmation?> = _pendingConfirmation.asStateFlow()
+
+    private val _draftTranscript = MutableStateFlow("")
+    val draftTranscript: StateFlow<String> = _draftTranscript.asStateFlow()
 
     private val _keyTestStatus = MutableStateFlow<String?>(null)
     val keyTestStatus: StateFlow<String?> = _keyTestStatus.asStateFlow()
@@ -133,14 +153,17 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     private val _voiceModelCheckStatus = MutableStateFlow<String?>(null)
     val voiceModelCheckStatus: StateFlow<String?> = _voiceModelCheckStatus.asStateFlow()
 
+    private val confirmationSeq = AtomicLong(1L)
     private var liveCallGeneration = 0L
     private var relistenJob: Job? = null
     private var wakeStandbyJob: Job? = null
     private var activeTurnJob: Job? = null
     private var consecutiveVoiceErrors = 0
+    private var lastUserPrompt: String = ""
 
     init {
         scope.launch {
+            prefsRepo.migratePlaintextSecretsIfNeeded()
             deviceController.refreshInstalledApps()
         }
         scope.launch {
@@ -154,8 +177,11 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     geminiVoice = current.geminiVoiceName,
                     geminiModel = current.geminiVoiceModel,
                     humanVoiceInChat = current.humanVoiceInChat,
-                    customGeminiKey = current.customGeminiApiKey
+                    customGeminiKey = current.customGeminiApiKey,
+                    groqKeysCsv = current.groqApiKey,
+                    customBaseUrl = current.customOpenAiBaseUrl
                 )
+                HumuNotificationListenerService.updateAllowlist(current.notificationAllowlist)
                 CheckInScheduler.scheduleCheckIns(appContext, current.checkInRemindersEnabled)
                 syncWakeWordStandbyState(current.heyHumuEnabled)
             }
@@ -168,7 +194,11 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     refreshGeminiModelsInternal(current.customGeminiApiKey, autoSelectLatest = true)
                 }
                 if (current.groqApiKey.isNotBlank()) {
-                    refreshGroqModelsInternal(current.groqApiKey, autoSelectLatest = true)
+                    refreshGroqModelsInternal(
+                        current.groqApiKey,
+                        baseUrl = current.customOpenAiBaseUrl,
+                        autoSelectLatest = true
+                    )
                 }
             }
         }
@@ -176,6 +206,12 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     fun setAppInForeground(inForeground: Boolean) {
         _isAppInForeground.value = inForeground
+        if (!inForeground && !_isLiveCallActive.value) {
+            _pendingConfirmation.value = null
+            if (!settings.value.heyHumuEnabled) {
+                voiceManager.stopListening()
+            }
+        }
     }
 
     private fun seedWelcomeIfEmpty() {
@@ -212,7 +248,13 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
-            voiceManager.setVoiceError("Microphone permission lagbe.")
+            voiceManager.setVoiceError(
+                if (settings.value.languageMode != LanguageMode.ENGLISH) {
+                    "মাইক্রোফোন পারমিশন প্রয়োজন। হোম বা সেটিংস থেকে অনুমতি দিন।"
+                } else {
+                    "Microphone permission is required for voice."
+                }
+            )
             return
         }
         liveCallGeneration++
@@ -238,6 +280,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         consecutiveVoiceErrors = 0
         _isLiveCallActive.value = false
         _isMicMuted.value = false
+        _pendingConfirmation.value = null
         _aiTurnState.value = AiTurnState.Idle
         voiceManager.stopListening()
         voiceManager.stopSpeaking()
@@ -293,9 +336,170 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         }
     }
 
+    /**
+     * Single-turn push-to-talk capture for Chat screen: fills an editable draft
+     * so the user can review/edit the recognized transcript before sending.
+     */
+    fun startVoiceDraftCapture() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            voiceManager.setVoiceError(
+                if (settings.value.languageMode != LanguageMode.ENGLISH) {
+                    "ভয়েস ড্রাফটের জন্য মাইক্রোফোন অনুমতি দিন।"
+                } else {
+                    "Microphone permission needed for voice input."
+                }
+            )
+            return
+        }
+        if (isListening.value && !_isLiveCallActive.value) {
+            voiceManager.stopListening()
+            return
+        }
+        val current = settings.value
+        val preferOffline = current.brainEngine == BrainEngine.OFFLINE_LOCAL || !brainRepo.isNetworkAvailable()
+        voiceManager.startListening(
+            languageMode = current.languageMode,
+            preferOffline = preferOffline,
+            stopCurrentSpeech = true,
+            onError = { _, msg ->
+                if (msg.isNotBlank()) voiceManager.setVoiceError(msg)
+            },
+            onResult = { transcript ->
+                val clean = transcript.trim()
+                if (clean.isNotEmpty()) {
+                    _draftTranscript.value = clean
+                }
+            }
+        )
+    }
+
+    fun clearDraftTranscript() {
+        _draftTranscript.value = ""
+    }
+
     fun stopVoiceCapture() {
         relistenJob?.cancel()
         voiceManager.stopListening()
+    }
+
+    fun pauseVoice() = voiceManager.pauseSpeaking()
+
+    fun resumeVoice() = voiceManager.resumeSpeaking()
+
+    fun stopVoicePlayback() = voiceManager.stopSpeaking()
+
+    fun replayLastVoice() = voiceManager.replayLastSpeech()
+
+    fun cancelGeneration() {
+        activeTurnJob?.cancel()
+        activeTurnJob = null
+        _aiTurnState.value = AiTurnState.Idle
+    }
+
+    fun regenerateLastReply() {
+        if (_aiTurnState.value is AiTurnState.Thinking) return
+        scope.launch {
+            val prompt = lastUserPrompt.ifBlank {
+                dao.getRecentMessages(12).firstOrNull { it.isFromUser }?.text.orEmpty()
+            }
+            if (prompt.isNotBlank()) {
+                sendUserMessage(prompt, fromVoice = false)
+            }
+        }
+    }
+
+    fun confirmPendingAction() {
+        val pending = _pendingConfirmation.value ?: return
+        _pendingConfirmation.value = null
+        scope.launch {
+            val currentSettings = settings.value
+            val turnGen = liveCallGeneration
+            val results = mutableListOf<String>()
+            var lastMessage = ""
+            var anyAccessibilityNeeded = false
+
+            for ((index, action) in pending.actions.withIndex()) {
+                val exec = executeAction(action, currentSettings.languageMode)
+                results += exec.message
+                lastMessage = exec.message
+                dao.insertCommandLog(
+                    CommandLogEntity(
+                        commandType = action.type,
+                        summary = exec.message,
+                        succeeded = exec.success
+                    )
+                )
+                if (exec.requiresAccessibility) {
+                    anyAccessibilityNeeded = true
+                    _needsAccessibilityBanner.value = true
+                    break
+                }
+                if (index < pending.actions.lastIndex) {
+                    delay(550L)
+                }
+            }
+            trimStorageIfNeeded(currentSettings.chatRetentionLimit)
+
+            val reply = if (lastMessage.isNotBlank()) {
+                lastMessage
+            } else if (currentSettings.languageMode != LanguageMode.ENGLISH) {
+                "কনফার্মেশন অনুযায়ী কাজটি সম্পন্ন হয়েছে বস।"
+            } else {
+                "Confirmed action completed, Boss."
+            }
+
+            dao.insertMessage(
+                ChatMessageEntity(
+                    isFromUser = false,
+                    text = reply,
+                    actionLabel = if (anyAccessibilityNeeded) "Accessibility Needed" else "Confirmed",
+                    engineUsed = "HUMU Guard"
+                )
+            )
+            if (currentSettings.autoSpeakReplies || _isLiveCallActive.value) {
+                voiceManager.speak(reply, currentSettings.languageMode) {
+                    scheduleAutoRelisten(turnGen)
+                }
+            }
+        }
+    }
+
+    fun cancelPendingAction() {
+        val pending = _pendingConfirmation.value ?: return
+        _pendingConfirmation.value = null
+        scope.launch {
+            val current = settings.value
+            val useBn = current.languageMode != LanguageMode.ENGLISH
+            val msg = if (useBn) {
+                "ঠিক আছে বস, কাজটি বাতিল করা হয়েছে।"
+            } else {
+                "Cancelled safely, Boss."
+            }
+            dao.insertCommandLog(
+                CommandLogEntity(
+                    commandType = pending.actions.firstOrNull()?.type ?: "cancelled",
+                    summary = "Cancelled by user confirmation gate",
+                    succeeded = false
+                )
+            )
+            dao.insertMessage(
+                ChatMessageEntity(
+                    isFromUser = false,
+                    text = msg,
+                    actionLabel = "Cancelled",
+                    engineUsed = "HUMU Guard"
+                )
+            )
+            if (current.autoSpeakReplies || _isLiveCallActive.value) {
+                voiceManager.speak(msg, current.languageMode) {
+                    scheduleAutoRelisten(liveCallGeneration)
+                }
+            }
+        }
     }
 
     private fun startVoiceCaptureInternal(sessionGen: Long) {
@@ -387,6 +591,42 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         val text = rawText.trim()
         if (text.isEmpty()) return
 
+        // If a sensitive confirmation dialog is active and the user responded verbally,
+        // require explicit unambiguous confirmation; cancel safely on no/ambiguity.
+        val pending = _pendingConfirmation.value
+        if (pending != null && fromVoice) {
+            when (ActionSafetyPolicy.parseVoiceConfirmation(text)) {
+                VoiceConfirmDecision.CONFIRM -> {
+                    scope.launch {
+                        dao.insertMessage(ChatMessageEntity(isFromUser = true, text = text, engineUsed = "Rakib"))
+                        confirmPendingAction()
+                    }
+                    return
+                }
+                VoiceConfirmDecision.CANCEL -> {
+                    scope.launch {
+                        dao.insertMessage(ChatMessageEntity(isFromUser = true, text = text, engineUsed = "Rakib"))
+                        cancelPendingAction()
+                    }
+                    return
+                }
+                VoiceConfirmDecision.AMBIGUOUS -> {
+                    _pendingConfirmation.value = null
+                    scope.launch {
+                        val useBn = settings.value.languageMode != LanguageMode.ENGLISH
+                        val safeNotice = if (useBn) {
+                            "স্পষ্ট কনফার্মেশন না পাওয়ায় আগের সেন্সিটিভ কাজটি বাতিল করা হয়েছে।"
+                        } else {
+                            "Unclear confirmation — cancelled the previous sensitive action safely."
+                        }
+                        dao.insertMessage(ChatMessageEntity(isFromUser = false, text = safeNotice, actionLabel = "Safety Guard", engineUsed = "HUMU Guard"))
+                    }
+                }
+            }
+        }
+
+        _pendingConfirmation.value = null
+        lastUserPrompt = text
         val turnGen = liveCallGeneration
         activeTurnJob?.cancel()
         activeTurnJob = scope.launch {
@@ -402,6 +642,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             )
 
             val currentSettings = settings.value
+            val useBn = currentSettings.languageMode != LanguageMode.ENGLISH
             val history = dao.getRecentMessages(10).reversed()
             val memoriesSummary = dao.getRecentMemories(12).joinToString("; ") { it.fact }
             val screenContext = buildString {
@@ -430,7 +671,19 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 var finalReply = result.reply
                 val badges = mutableListOf<String>()
 
-                for ((index, action) in result.actions.withIndex()) {
+                val firstConfirmIndex = result.actions.indexOfFirst { ActionSafetyPolicy.requiresConfirmation(it) }
+                val immediateActions = if (firstConfirmIndex >= 0) {
+                    result.actions.take(firstConfirmIndex)
+                } else {
+                    result.actions
+                }
+                val gatedActions = if (firstConfirmIndex >= 0) {
+                    result.actions.drop(firstConfirmIndex)
+                } else {
+                    emptyList()
+                }
+
+                for ((index, action) in immediateActions.withIndex()) {
                     val exec = executeAction(action, currentSettings.languageMode)
                     badges += action.type.replace("_", " ").replaceFirstChar { it.uppercase() }
                     dao.insertCommandLog(
@@ -448,10 +701,29 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     if (action.type in setOf("read_screen", "read_clipboard", "battery_status", "time_date") || !exec.success) {
                         finalReply = exec.message
                     }
-                    if (index < result.actions.lastIndex &&
+                    if (index < immediateActions.lastIndex &&
                         action.type in setOf("open_app", "open_website", "tap_text", "scroll_down", "scroll_up")
                     ) {
                         delay(750L)
+                    }
+                }
+
+                if (gatedActions.isNotEmpty()) {
+                    val req = ActionSafetyPolicy.buildConfirmationRequest(
+                        id = confirmationSeq.getAndIncrement(),
+                        actions = gatedActions
+                    )
+                    _pendingConfirmation.value = req
+                    badges += "Confirm Required"
+                    val promptSuffix = if (useBn) {
+                        "এটি করার আগে নিচে কনফার্ম করুন বস।"
+                    } else {
+                        "Please confirm this action below, Boss."
+                    }
+                    if (finalReply.isBlank()) {
+                        finalReply = promptSuffix
+                    } else if (!finalReply.contains("কনফার্ম") && !finalReply.contains("confirm", ignoreCase = true)) {
+                        finalReply = "$finalReply\n\n$promptSuffix"
                     }
                 }
 
@@ -463,6 +735,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                         engineUsed = result.engineLabel
                     )
                 )
+                trimStorageIfNeeded(currentSettings.chatRetentionLimit)
                 _aiTurnState.value = AiTurnState.Idle
 
                 if (currentSettings.autoSpeakReplies || (fromVoice && _isLiveCallActive.value)) {
@@ -473,25 +746,31 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     scheduleAutoRelisten(turnGen)
                 }
             } catch (e: CancellationException) {
+                _aiTurnState.value = AiTurnState.Idle
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI inference error", e)
-                _aiTurnState.value = AiTurnState.Error("নেটওয়ার্ক সাময়িক সমস্যা")
-                val spokenErr = if (currentSettings.languageMode != LanguageMode.ENGLISH) {
-                    "বস, নেটওয়ার্কে সাময়িক সমস্যা হচ্ছে—আরেকবার বলুন তো!"
-                } else {
-                    "Sorry Boss, connection hiccuped—please say that once more."
+                val safeLog = SecretSanitizer.redactSecrets(e.message)
+                Log.e(TAG, "AI inference error: $safeLog")
+                val userErr = when (e) {
+                    is AiProviderException -> e.toLocalizedUserMessage(useBn)
+                    else -> if (useBn) {
+                        "নেটওয়ার্ক বা সার্ভার সমস্যার কারণে উত্তর আনা যায়নি—আবার চেষ্টা করুন।"
+                    } else {
+                        "Connection error while reaching AI provider—please retry."
+                    }
                 }
+                _aiTurnState.value = AiTurnState.Error(userErr)
                 dao.insertMessage(
                     ChatMessageEntity(
                         isFromUser = false,
-                        text = spokenErr,
+                        text = userErr,
                         actionLabel = "Retry",
                         engineUsed = currentSettings.brainEngine.title
                     )
                 )
+                trimStorageIfNeeded(currentSettings.chatRetentionLimit)
                 if (_isLiveCallActive.value && !_isMicMuted.value) {
-                    voiceManager.speak(spokenErr, currentSettings.languageMode) {
+                    voiceManager.speak(userErr, currentSettings.languageMode) {
                         scheduleAutoRelisten(turnGen, delayMs = 250L)
                     }
                 }
@@ -499,9 +778,23 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         }
     }
 
+    private suspend fun trimStorageIfNeeded(retentionLimit: Int) {
+        if (retentionLimit > 0) {
+            dao.trimMessagesToLimit(retentionLimit)
+        }
+        dao.trimCommandLogsToLimit(50)
+    }
+
     fun executeQuickControl(type: String, target: String = "", extra: String = "") {
         scope.launch {
             val action = HumuAction(type, target, extra)
+            if (ActionSafetyPolicy.requiresConfirmation(action)) {
+                _pendingConfirmation.value = ActionSafetyPolicy.buildConfirmationRequest(
+                    id = confirmationSeq.getAndIncrement(),
+                    actions = listOf(action)
+                )
+                return@launch
+            }
             val result = executeAction(action, settings.value.languageMode)
             dao.insertCommandLog(
                 CommandLogEntity(
@@ -521,6 +814,9 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     private suspend fun executeAction(action: HumuAction, languageMode: LanguageMode): DeviceActionResult {
         val useBn = languageMode != LanguageMode.ENGLISH
+        if (!ActionSafetyPolicy.isAllowedAction(action.type)) {
+            return DeviceActionResult(false, if (useBn) "এই অ্যাকশনটি অনুমোদিত নয়।" else "Action blocked by safety policy.")
+        }
         return when (action.type) {
             "open_app" -> deviceController.launchAppByName(action.target)
             "open_website" -> deviceController.openWebsite(action.target)
@@ -683,7 +979,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 if (prev.brainEngine != BrainEngine.CUSTOM_GEMINI) {
                     prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                 }
-                _keyTestStatus.value = "Gemini connected ($cleanModel) — hybrid brain ready, checking latest model..."
+                _keyTestStatus.value = "Gemini connected ($cleanModel) — checking latest model..."
                 refreshGeminiModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
             } else {
                 _keyTestStatus.value = "Gemini key cleared; using built-in HUMU Cloud."
@@ -703,12 +999,95 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 if (prev.brainEngine != BrainEngine.GROQ_FAST) {
                     prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                 }
-                _keyTestStatus.value = "Groq connected ($cleanModel) — combined with Gemini hybrid brain..."
-                refreshGroqModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
+                _keyTestStatus.value = "Groq connected ($cleanModel) — syncing models..."
+                refreshGroqModelsInternal(
+                    cleanKey,
+                    baseUrl = prev.customOpenAiBaseUrl,
+                    autoSelectLatest = shouldAutoConnectLatest
+                )
             } else {
                 _keyTestStatus.value = "Groq key cleared."
             }
         }
+    }
+
+    fun clearAllApiKeys() {
+        scope.launch {
+            prefsRepo.clearAllApiKeys()
+            _providerTestResults.value = emptyMap()
+            _keyTestStatus.value = "All locally saved API keys were cleared."
+        }
+    }
+
+    fun updateNetworkAndModelParams(
+        baseUrl: String,
+        timeoutSec: Int,
+        temperature: Float,
+        maxOutputTokens: Int
+    ) {
+        scope.launch {
+            if (baseUrl.isNotBlank() && SecretSanitizer.validateHttpsBaseUrl(baseUrl) == null) {
+                _keyTestStatus.value = "Invalid Base URL: must start with https://"
+                return@launch
+            }
+            prefsRepo.updateNetworkAndModelParams(baseUrl, timeoutSec, temperature, maxOutputTokens)
+            _keyTestStatus.value = "Network & generation parameters saved."
+        }
+    }
+
+    fun updateRetentionLimit(limit: Int) {
+        scope.launch {
+            prefsRepo.updateRetentionLimit(limit)
+            trimStorageIfNeeded(limit)
+        }
+    }
+
+    fun updateNotificationAllowlist(packages: Set<String>) {
+        scope.launch {
+            prefsRepo.updateNotificationAllowlist(packages)
+        }
+    }
+
+    suspend fun buildExportTranscriptText(): String {
+        val all = dao.getAllMessagesAsc()
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        return buildString {
+            appendLine("=== HUMU AI Conversation Export ===")
+            appendLine("Exported: ${fmt.format(Date())}")
+            appendLine()
+            for (m in all) {
+                val who = if (m.isFromUser) settings.value.bossName else "HUMU (${m.engineUsed})"
+                appendLine("[${fmt.format(Date(m.timestamp))}] $who:")
+                appendLine(m.text)
+                if (!m.actionLabel.isNullOrBlank()) {
+                    appendLine("  Action: ${m.actionLabel}")
+                }
+                appendLine()
+            }
+        }
+    }
+
+    suspend fun buildExportTranscriptJson(): String {
+        val all = dao.getAllMessagesAsc()
+        val arr = JSONArray()
+        for (m in all) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("timestamp", m.timestamp)
+                    put("sender", if (m.isFromUser) "user" else "assistant")
+                    put("engine", m.engineUsed)
+                    put("text", m.text)
+                    m.actionLabel?.let { put("action", it) }
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("app", "HUMU AI")
+            put("exportedAt", System.currentTimeMillis())
+            put("messageCount", all.size)
+            put("messages", arr)
+        }.toString(2)
     }
 
     fun refreshGeminiModels(apiKeyOverride: String? = null) {
@@ -725,13 +1104,14 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     fun refreshGroqModels(apiKeyOverride: String? = null) {
         scope.launch {
-            val key = (apiKeyOverride ?: settings.value.groqApiKey).trim()
+            val current = settings.value
+            val key = (apiKeyOverride ?: current.groqApiKey).trim()
             if (key.isEmpty()) {
                 _groqModels.value = ApiModelUpdater.defaultGroqModels
                 _keyTestStatus.value = "Latest Groq catalog loaded (${_groqModels.value.size} models). Add a Groq key to sync live."
                 return@launch
             }
-            refreshGroqModelsInternal(key, autoSelectLatest = true)
+            refreshGroqModelsInternal(key, baseUrl = current.customOpenAiBaseUrl, autoSelectLatest = true)
         }
     }
 
@@ -749,15 +1129,19 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 }
             },
             onFailure = { err ->
-                _keyTestStatus.value = "Gemini model update failed: ${err.localizedMessage ?: "Error"}"
+                _keyTestStatus.value = "Gemini model update failed: ${SecretSanitizer.redactSecrets(err.localizedMessage ?: "Error")}"
             }
         )
         _isRefreshingModels.value = false
     }
 
-    private suspend fun refreshGroqModelsInternal(apiKeysCsv: String, autoSelectLatest: Boolean = false) {
+    private suspend fun refreshGroqModelsInternal(
+        apiKeysCsv: String,
+        baseUrl: String = "",
+        autoSelectLatest: Boolean = false
+    ) {
         _isRefreshingModels.value = true
-        ApiModelUpdater.fetchGroqModels(apiKeysCsv).fold(
+        ApiModelUpdater.fetchGroqModels(apiKeysCsv, baseUrl).fold(
             onSuccess = { models ->
                 _groqModels.value = models
                 if (autoSelectLatest && models.isNotEmpty()) {
@@ -769,7 +1153,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 }
             },
             onFailure = { err ->
-                _keyTestStatus.value = "Groq model update failed: ${err.localizedMessage ?: "Error"}"
+                _keyTestStatus.value = "Groq model update failed: ${SecretSanitizer.redactSecrets(err.localizedMessage ?: "Error")}"
             }
         )
         _isRefreshingModels.value = false
@@ -836,6 +1220,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 languageMode = current.languageMode,
                 preferOffline = !brainRepo.isNetworkAvailable(),
                 stopCurrentSpeech = false,
+                useFastWhisper = false,
                 onError = { errorCode, _ ->
                     if (settings.value.heyHumuEnabled && !_isLiveCallActive.value &&
                         errorCode != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
@@ -876,13 +1261,22 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             val current = settings.value
 
             val geminiResult = if (current.customGeminiApiKey.isNotBlank()) {
-                brainRepo.testCustomGeminiKey(current.customGeminiApiKey, current.customGeminiModel)
+                brainRepo.testCustomGeminiKey(
+                    current.customGeminiApiKey,
+                    current.customGeminiModel,
+                    timeoutSec = current.requestTimeoutSec
+                )
             } else {
                 brainRepo.testBuiltInGemini()
             }
 
             val groqResult = if (current.groqApiKey.isNotBlank()) {
-                brainRepo.testGroqKeys(current.groqApiKey, current.groqModel)
+                brainRepo.testGroqKeys(
+                    current.groqApiKey,
+                    current.groqModel,
+                    baseUrl = current.customOpenAiBaseUrl,
+                    timeoutSec = current.requestTimeoutSec
+                )
             } else null
 
             val (cloudVoiceOk, voiceMsg) = voiceManager.checkCloudFemaleVoiceHealth()
@@ -954,17 +1348,45 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         voiceManager.previewSpecificDeviceVoice(sample, voiceName, pitch, rate, current.languageMode)
     }
 
-    fun testApiKey(engine: BrainEngine, apiKey: String, model: String) {
+    fun saveAndTestApiKey(engine: BrainEngine, apiKey: String, model: String) {
         val providerKey = when (engine) {
             BrainEngine.GROQ_FAST -> "GROQ"
             else -> "GEMINI"
         }
         scope.launch {
+            val cleanKey = apiKey.trim()
+            val prev = settings.value
+            when (engine) {
+                BrainEngine.GROQ_FAST -> {
+                    val cleanModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+                    prefsRepo.updateGroqConfig(cleanKey, cleanModel)
+                    if (cleanKey.isNotBlank() && prev.brainEngine != BrainEngine.GROQ_FAST) {
+                        prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
+                    }
+                }
+                else -> {
+                    val cleanModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
+                    prefsRepo.updateCustomGeminiConfig(cleanKey, cleanModel)
+                    if (cleanKey.isNotBlank() && prev.brainEngine != BrainEngine.CUSTOM_GEMINI) {
+                        prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
+                    }
+                }
+            }
+            val current = settings.value
             _testingProvider.value = providerKey
-            _keyTestStatus.value = "Testing $providerKey connection..."
+            _keyTestStatus.value = "Saving & testing $providerKey connection..."
             val result = when (engine) {
-                BrainEngine.GROQ_FAST -> brainRepo.testGroqKeys(apiKey, model)
-                else -> brainRepo.testCustomGeminiKey(apiKey, model)
+                BrainEngine.GROQ_FAST -> brainRepo.testGroqKeys(
+                    cleanKey,
+                    ApiModelUpdater.migrateGroqModelIfDeprecated(model),
+                    baseUrl = current.customOpenAiBaseUrl,
+                    timeoutSec = current.requestTimeoutSec
+                )
+                else -> brainRepo.testCustomGeminiKey(
+                    cleanKey,
+                    ApiModelUpdater.migrateGeminiModelIfDeprecated(model),
+                    timeoutSec = current.requestTimeoutSec
+                )
             }
             _providerTestResults.update { it + (providerKey to result) }
             _keyTestStatus.value = result.message
@@ -972,7 +1394,46 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
             if (result.success) {
                 when {
-                    engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(apiKey)
+                    engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(
+                        cleanKey,
+                        baseUrl = current.customOpenAiBaseUrl,
+                        autoSelectLatest = true
+                    )
+                    cleanKey.isNotBlank() -> refreshGeminiModelsInternal(cleanKey, autoSelectLatest = true)
+                }
+            }
+        }
+    }
+
+    fun testApiKey(engine: BrainEngine, apiKey: String, model: String) {
+        val providerKey = when (engine) {
+            BrainEngine.GROQ_FAST -> "GROQ"
+            else -> "GEMINI"
+        }
+        val current = settings.value
+        scope.launch {
+            _testingProvider.value = providerKey
+            _keyTestStatus.value = "Testing $providerKey connection..."
+            val result = when (engine) {
+                BrainEngine.GROQ_FAST -> brainRepo.testGroqKeys(
+                    apiKey,
+                    model,
+                    baseUrl = current.customOpenAiBaseUrl,
+                    timeoutSec = current.requestTimeoutSec
+                )
+                else -> brainRepo.testCustomGeminiKey(
+                    apiKey,
+                    model,
+                    timeoutSec = current.requestTimeoutSec
+                )
+            }
+            _providerTestResults.update { it + (providerKey to result) }
+            _keyTestStatus.value = result.message
+            _testingProvider.value = null
+
+            if (result.success) {
+                when {
+                    engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(apiKey, baseUrl = current.customOpenAiBaseUrl)
                     apiKey.isNotBlank() -> refreshGeminiModelsInternal(apiKey)
                 }
             }
@@ -1022,6 +1483,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     fun clearChatHistory() {
         scope.launch {
             dao.clearMessages()
+            lastUserPrompt = ""
             seedWelcomeIfEmpty()
         }
     }

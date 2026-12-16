@@ -11,6 +11,9 @@ interface HumuDao {
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun observeMessages(): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
+    suspend fun getAllMessagesAsc(): List<ChatMessageEntity>
+
     @Query("SELECT * FROM chat_messages ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecentMessages(limit: Int = 14): List<ChatMessageEntity>
 
@@ -19,6 +22,12 @@ interface HumuDao {
 
     @Query("DELETE FROM chat_messages")
     suspend fun clearMessages()
+
+    @Query("DELETE FROM chat_messages WHERE id NOT IN (SELECT id FROM chat_messages ORDER BY timestamp DESC LIMIT :keepLimit)")
+    suspend fun trimMessagesToLimit(keepLimit: Int)
+
+    @Query("DELETE FROM command_logs WHERE id NOT IN (SELECT id FROM command_logs ORDER BY timestamp DESC LIMIT :keepLimit)")
+    suspend fun trimCommandLogsToLimit(keepLimit: Int)
 
     @Query("SELECT * FROM check_ins ORDER BY timestamp DESC LIMIT 20")
     fun observeCheckIns(): Flow<List<CheckInEntity>>

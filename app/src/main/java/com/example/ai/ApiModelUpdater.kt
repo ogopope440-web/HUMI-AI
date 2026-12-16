@@ -133,13 +133,14 @@ object ApiModelUpdater {
             val cleanKey = apiKey.trim()
             require(cleanKey.isNotEmpty()) { "Enter your Gemini API key first." }
             val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey")
+                .url("https://generativelanguage.googleapis.com/v1beta/models")
+                .header("x-goog-api-key", cleanKey)
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = HumuBrainRepository.readBoundedBody(resp.body)
                 if (!resp.isSuccessful) {
-                    error(extractErrorMessage(raw, "HTTP ${resp.code}"))
+                    error(com.example.security.SecretSanitizer.redactSecrets(extractErrorMessage(raw, "HTTP ${resp.code}")))
                 }
                 val parsed = parseGeminiModelsJson(raw)
                 if (parsed.isEmpty()) defaultGeminiModels else parsed
@@ -147,25 +148,34 @@ object ApiModelUpdater {
         }
     }
 
-    suspend fun fetchGroqModels(apiKeysCsv: String): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
+    suspend fun fetchGroqModels(
+        apiKeysCsv: String,
+        baseUrl: String = ""
+    ): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
             val keys = apiKeysCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             require(keys.isNotEmpty()) { "Enter your Groq API key first." }
+            val effectiveBase = if (baseUrl.isBlank()) {
+                "https://api.groq.com/openai/v1"
+            } else {
+                com.example.security.SecretSanitizer.validateHttpsBaseUrl(baseUrl)
+                    ?: error("Base URL must start with https://")
+            }
 
             var lastError = "Failed to fetch Groq models"
             for (key in keys) {
                 val req = Request.Builder()
-                    .url("https://api.groq.com/openai/v1/models")
+                    .url("$effectiveBase/models")
                     .header("Authorization", "Bearer $key")
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                    val raw = HumuBrainRepository.readBoundedBody(resp.body)
                     if (resp.isSuccessful) {
                         val parsed = parseGroqModelsJson(raw)
                         return@runCatching if (parsed.isEmpty()) defaultGroqModels else parsed
                     }
-                    lastError = extractErrorMessage(raw, "HTTP ${resp.code}")
+                    lastError = com.example.security.SecretSanitizer.redactSecrets(extractErrorMessage(raw, "HTTP ${resp.code}"))
                     if (resp.code != 429) error(lastError)
                 }
             }

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.agent.HumuLiveAgentRuntime
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
+import com.example.ai.PendingActionConfirmation
 import com.example.data.db.AgentMemoryEntity
 import com.example.data.db.ChatMessageEntity
 import com.example.data.db.CheckInEntity
@@ -71,8 +72,11 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     val isListening: StateFlow<Boolean> = runtime.isListening
     val isSpeaking: StateFlow<Boolean> = runtime.isSpeaking
+    val isVoicePaused: StateFlow<Boolean> = runtime.isVoicePaused
+    val canReplayVoice: StateFlow<Boolean> = runtime.canReplayVoice
     val activeSpokenText: StateFlow<String> = runtime.activeSpokenText
     val partialTranscript: StateFlow<String> = runtime.partialTranscript
+    val draftTranscript: StateFlow<String> = runtime.draftTranscript
     val rmsLevel: StateFlow<Float> = runtime.rmsLevel
     val voiceError: StateFlow<String?> = runtime.voiceError
     val activeVoiceStatus: StateFlow<String> = runtime.activeVoiceStatus
@@ -81,6 +85,7 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     val isLiveCallActive: StateFlow<Boolean> = runtime.isLiveCallActive
     val isMicMuted: StateFlow<Boolean> = runtime.isMicMuted
     val aiTurnState: StateFlow<AiTurnState> = runtime.aiTurnState
+    val pendingConfirmation: StateFlow<PendingActionConfirmation?> = runtime.pendingConfirmation
     val keyTestStatus: StateFlow<String?> = runtime.keyTestStatus
     val testingProvider: StateFlow<String?> = runtime.testingProvider
     val providerTestResults: StateFlow<Map<String, ApiKeyTestResult>> = runtime.providerTestResults
@@ -106,7 +111,27 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startVoiceCapture() = runtime.startLiveCall()
 
+    fun startVoiceDraftCapture() = runtime.startVoiceDraftCapture()
+
+    fun clearDraftTranscript() = runtime.clearDraftTranscript()
+
     fun stopVoiceCapture() = runtime.stopVoiceCapture()
+
+    fun pauseVoice() = runtime.pauseVoice()
+
+    fun resumeVoice() = runtime.resumeVoice()
+
+    fun stopVoicePlayback() = runtime.stopVoicePlayback()
+
+    fun replayLastVoice() = runtime.replayLastVoice()
+
+    fun cancelGeneration() = runtime.cancelGeneration()
+
+    fun regenerateLastReply() = runtime.regenerateLastReply()
+
+    fun confirmPendingAction() = runtime.confirmPendingAction()
+
+    fun cancelPendingAction() = runtime.cancelPendingAction()
 
     fun sendUserMessage(rawText: String, fromVoice: Boolean = false) =
         runtime.sendUserMessage(rawText, fromVoice)
@@ -138,6 +163,23 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveGroq(apiKey: String, model: String) = runtime.saveGroq(apiKey, model)
 
+    fun clearAllApiKeys() = runtime.clearAllApiKeys()
+
+    fun updateNetworkAndModelParams(
+        baseUrl: String,
+        timeoutSec: Int,
+        temperature: Float,
+        maxOutputTokens: Int
+    ) = runtime.updateNetworkAndModelParams(baseUrl, timeoutSec, temperature, maxOutputTokens)
+
+    fun updateRetentionLimit(limit: Int) = runtime.updateRetentionLimit(limit)
+
+    fun updateNotificationAllowlist(packages: Set<String>) = runtime.updateNotificationAllowlist(packages)
+
+    suspend fun buildExportTranscriptText(): String = runtime.buildExportTranscriptText()
+
+    suspend fun buildExportTranscriptJson(): String = runtime.buildExportTranscriptJson()
+
     fun refreshGeminiModels(apiKeyOverride: String? = null) = runtime.refreshGeminiModels(apiKeyOverride)
 
     fun refreshGroqModels(apiKeyOverride: String? = null) = runtime.refreshGroqModels(apiKeyOverride)
@@ -165,6 +207,9 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
         pitch: Float = settings.value.ttsPitch,
         rate: Float = settings.value.ttsRate
     ) = runtime.previewSpecificVoice(voiceName, pitch, rate)
+
+    fun saveAndTestApiKey(engine: BrainEngine, apiKey: String, model: String) =
+        runtime.saveAndTestApiKey(engine, apiKey, model)
 
     fun testApiKey(engine: BrainEngine, apiKey: String, model: String) =
         runtime.testApiKey(engine, apiKey, model)

@@ -25,14 +25,21 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -61,11 +68,13 @@ fun HistoryScreen(
     onOpenChatTab: () -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onClearHistory: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExportHistory: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val useBn = settings.languageMode != LanguageMode.ENGLISH
     val timeFormatter = SimpleDateFormat("hh:mm a, dd MMM", Locale.getDefault())
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -90,11 +99,19 @@ fun HistoryScreen(
                         fontWeight = FontWeight.Bold
                     )
                     if (messages.isNotEmpty()) {
-                        IconButton(
-                            onClick = onClearHistory,
-                            modifier = Modifier.testTag("history_clear_btn")
-                        ) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear History")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onExportHistory,
+                                modifier = Modifier.testTag("history_export_btn")
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Export History")
+                            }
+                            IconButton(
+                                onClick = { showClearConfirm = true },
+                                modifier = Modifier.testTag("history_clear_btn")
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear History")
+                            }
                         }
                     }
                 }
@@ -317,5 +334,34 @@ fun HistoryScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(if (useBn) "সব হিস্টোরি মুছবেন?" else "Clear Saved History?") },
+            text = {
+                Text(
+                    if (useBn) {
+                        "সব কথোপকথনের হিস্টোরি এই ডিভাইস থেকে মুছে যাবে।"
+                    } else {
+                        "All saved conversation messages will be deleted."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearHistory()
+                }) {
+                    Text(if (useBn) "মুছুন" else "Clear", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(if (useBn) "বাতিল" else "Cancel")
+                }
+            }
+        )
     }
 }

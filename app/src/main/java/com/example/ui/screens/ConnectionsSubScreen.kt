@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,25 +28,32 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,18 +64,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.ApiKeyTestResult
 import com.example.ai.ApiModelOption
 import com.example.data.prefs.BrainEngine
 import com.example.data.prefs.HumuSettings
+import com.example.security.SecretSanitizer
 
 private enum class ModelPickerTarget {
     GEMINI,
     GROQ
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionsSubScreen(
     settings: HumuSettings,
@@ -84,7 +96,13 @@ fun ConnectionsSubScreen(
     onRefreshGroqModels: (String) -> Unit,
     onTestApiKey: (BrainEngine, String, String) -> Unit,
     onClearKeyStatus: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClearAllKeys: () -> Unit = {},
+    onUpdateNetworkParams: (String, Int, Float, Int) -> Unit = { _, _, _, _ -> },
+    onSaveAndTestApiKey: (BrainEngine, String, String) -> Unit = { engine, key, model ->
+        if (engine == BrainEngine.GROQ_FAST) onSaveGroq(key, model) else onSaveCustomGemini(key, model)
+        onTestApiKey(engine, key, model)
+    }
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -94,6 +112,13 @@ fun ConnectionsSubScreen(
     var groqKeys by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
     var groqModel by remember(settings.groqModel) { mutableStateOf(settings.groqModel) }
 
+    var baseUrlInput by remember(settings.customOpenAiBaseUrl) { mutableStateOf(settings.customOpenAiBaseUrl) }
+    var timeoutSec by remember(settings.requestTimeoutSec) { mutableIntStateOf(settings.requestTimeoutSec) }
+    var temperature by remember(settings.temperature) { mutableFloatStateOf(settings.temperature) }
+    var maxTokens by remember(settings.maxOutputTokens) { mutableIntStateOf(settings.maxOutputTokens) }
+    var baseUrlError by remember { mutableStateOf<String?>(null) }
+
+    var showClearKeysConfirm by remember { mutableStateOf(false) }
     var activePicker by remember { mutableStateOf<ModelPickerTarget?>(null) }
 
     LaunchedEffect(Unit) { onClearKeyStatus() }
@@ -105,7 +130,8 @@ fun ConnectionsSubScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .testTag("connections_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -128,6 +154,82 @@ fun ConnectionsSubScreen(
                 }
             }
 
+            // Card 1: Brain key (Gemini) matching screenshot layout
+            item {
+                val hasCustomGemini = settings.customGeminiApiKey.isNotBlank()
+                ApiConnectionCard(
+                    title = "Brain key",
+                    isReady = true,
+                    statusText = if (hasCustomGemini) "Encrypted" else "Built-in ready",
+                    description = "Powers chat, live voice, phone control and assistant brain. Stored encrypted locally.",
+                    inputValue = geminiKey,
+                    onInputChange = { geminiKey = it },
+                    placeholder = "Paste your key",
+                    modelLabel = "Brain Model (${geminiModels.size})",
+                    modelValue = geminiModel,
+                    onModelValueChange = { geminiModel = it },
+                    onOpenModelPicker = { activePicker = ModelPickerTarget.GEMINI },
+                    onRefreshModels = { onRefreshGeminiModels(geminiKey) },
+                    isRefreshingModels = isRefreshingModels,
+                    isTesting = testingProvider == "GEMINI",
+                    testResult = providerTestResults["GEMINI"],
+                    saveButtonLabel = "Save brain key",
+                    saveAndTestButtonLabel = "Save and test",
+                    saveTag = "save_gemini_key_btn",
+                    testTag = "test_gemini_key_btn",
+                    inputTag = "gemini_api_key_input",
+                    visibilityTag = "gemini_key_visibility_btn",
+                    modelPickerTag = "gemini_model_picker_btn",
+                    modelRefreshTag = "gemini_model_refresh_btn",
+                    onSave = { onSaveCustomGemini(geminiKey, geminiModel) },
+                    onSaveAndTest = { onSaveAndTestApiKey(BrainEngine.CUSTOM_GEMINI, geminiKey, geminiModel) },
+                    linkLabel = "Get a free key",
+                    onLinkClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+                        }
+                    }
+                )
+            }
+
+            // Card 2: Voice keys (Groq Whisper + Fast LPU Hybrid) matching screenshot layout
+            item {
+                val groqCount = settings.groqApiKey.split(",").map { it.trim() }.count { it.isNotEmpty() }
+                ApiConnectionCard(
+                    title = "Voice keys",
+                    isReady = groqCount > 0,
+                    statusText = if (groqCount > 0) "$groqCount key${if (groqCount > 1) "s" else ""} fast" else "Add key(s)",
+                    description = "Understands your speech, fast. Uses Groq Whisper + ultra-fast replies (comma-separated keys rotate automatically).",
+                    inputValue = groqKeys,
+                    onInputChange = { groqKeys = it },
+                    placeholder = "Paste your key",
+                    modelLabel = "Fast Model (${groqModels.size})",
+                    modelValue = groqModel,
+                    onModelValueChange = { groqModel = it },
+                    onOpenModelPicker = { activePicker = ModelPickerTarget.GROQ },
+                    onRefreshModels = { onRefreshGroqModels(groqKeys) },
+                    isRefreshingModels = isRefreshingModels,
+                    isTesting = testingProvider == "GROQ",
+                    testResult = providerTestResults["GROQ"],
+                    saveButtonLabel = "Save voice keys",
+                    saveAndTestButtonLabel = "Save and test",
+                    saveTag = "save_groq_key_btn",
+                    testTag = "test_groq_key_btn",
+                    inputTag = "groq_api_key_input",
+                    visibilityTag = "groq_key_visibility_btn",
+                    modelPickerTag = "groq_model_picker_btn",
+                    modelRefreshTag = "groq_model_refresh_btn",
+                    onSave = { onSaveGroq(groqKeys, groqModel) },
+                    onSaveAndTest = { onSaveAndTestApiKey(BrainEngine.GROQ_FAST, groqKeys, groqModel) },
+                    linkLabel = "Get a free key",
+                    onLinkClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.groq.com/keys")))
+                        }
+                    }
+                )
+            }
+
             // Active AI Brain Selector
             item {
                 SettingsGroupCard {
@@ -144,6 +246,7 @@ fun ConnectionsSubScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable { onSetBrainEngine(engine) }
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -163,78 +266,122 @@ fun ConnectionsSubScreen(
                 }
             }
 
-            // Gemini Key + Test + Model Updater Card
+            // Advanced Network & Model Parameters Card
             item {
-                val hasCustomGemini = settings.customGeminiApiKey.isNotBlank()
-                ApiConnectionCard(
-                    title = "Brain - Gemini key (optional)",
-                    isReady = true,
-                    statusText = if (hasCustomGemini) "Custom key ready" else "Built-in Gemini ready",
-                    description = "HUMU AI has a built-in Gemini brain. Add your own key or tap Test anytime to verify live connection and sync latest Gemini models.",
-                    inputValue = geminiKey,
-                    onInputChange = { geminiKey = it },
-                    placeholder = "Paste your Gemini API key (AIza...)",
-                    modelLabel = "Gemini Model (${geminiModels.size} available)",
-                    modelValue = geminiModel,
-                    onModelValueChange = { geminiModel = it },
-                    onOpenModelPicker = { activePicker = ModelPickerTarget.GEMINI },
-                    onRefreshModels = { onRefreshGeminiModels(geminiKey) },
-                    isRefreshingModels = isRefreshingModels,
-                    isTesting = testingProvider == "GEMINI",
-                    testResult = providerTestResults["GEMINI"],
-                    saveButtonLabel = "Save & Update",
-                    testButtonLabel = if (geminiKey.isBlank()) "Test Cloud" else "Test Key",
-                    saveTag = "save_gemini_key_btn",
-                    testTag = "test_gemini_key_btn",
-                    inputTag = "gemini_api_key_input",
-                    modelPickerTag = "gemini_model_picker_btn",
-                    modelRefreshTag = "gemini_model_refresh_btn",
-                    onSave = { onSaveCustomGemini(geminiKey, geminiModel) },
-                    onTest = { onTestApiKey(BrainEngine.CUSTOM_GEMINI, geminiKey, geminiModel) },
-                    linkLabel = "Get a key at Google AI Studio",
-                    onLinkClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+                SettingsGroupCard(modifier = Modifier.testTag("connections_advanced_card")) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Network & Generation Parameters",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Configure custom OpenAI/Groq-compatible HTTPS base URL, request timeout, creativity temperature, and token limit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = baseUrlInput,
+                            onValueChange = {
+                                baseUrlInput = it
+                                baseUrlError = if (it.isNotBlank() && SecretSanitizer.validateHttpsBaseUrl(it) == null) {
+                                    "Base URL must start with https://"
+                                } else null
+                            },
+                            label = { Text("Custom OpenAI-Compatible Base URL (optional)") },
+                            placeholder = { Text("https://api.groq.com/openai/v1") },
+                            isError = baseUrlError != null,
+                            supportingText = baseUrlError?.let { msg -> { Text(msg) } },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("custom_base_url_input")
+                        )
+
+                        Text(
+                            text = "Timeout: ${timeoutSec}s",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(10, 15, 30, 45).forEach { sec ->
+                                FilterChip(
+                                    selected = timeoutSec == sec,
+                                    onClick = { timeoutSec = sec },
+                                    label = { Text("${sec}s") }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Temperature: ${String.format("%.2f", temperature)}",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Slider(
+                            value = temperature,
+                            onValueChange = { temperature = it },
+                            valueRange = 0.0f..1.2f
+                        )
+
+                        Text(
+                            text = "Max Output Tokens: $maxTokens",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(512, 850, 1200, 2048).forEach { tok ->
+                                FilterChip(
+                                    selected = maxTokens == tok,
+                                    onClick = { maxTokens = tok },
+                                    label = { Text("$tok") }
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (baseUrlInput.isNotBlank() && SecretSanitizer.validateHttpsBaseUrl(baseUrlInput) == null) {
+                                    baseUrlError = "Base URL must start with https://"
+                                } else {
+                                    baseUrlError = null
+                                    onUpdateNetworkParams(baseUrlInput, timeoutSec, temperature, maxTokens)
+                                }
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("save_network_params_btn")
+                        ) {
+                            Text("Save Network & Model Params")
                         }
                     }
-                )
+                }
             }
 
-            // Groq Keys + Test + Live Model Updater Card (pairs with Gemini for instant voice speed)
-            item {
-                val groqCount = settings.groqApiKey.split(",").map { it.trim() }.count { it.isNotEmpty() }
-                ApiConnectionCard(
-                    title = "Speed & Hybrid Brain - Groq keys",
-                    isReady = groqCount > 0,
-                    statusText = if (groqCount > 0) "$groqCount key${if (groqCount > 1) "s" else ""} ready" else "Add a key",
-                    description = "Powers instant sub-second voice replies combined with Gemini's smart brain. Add one or more keys separated by commas and tap Test Key.",
-                    inputValue = groqKeys,
-                    onInputChange = { groqKeys = it },
-                    placeholder = "Paste your Groq API key(s) (gsk_...)",
-                    modelLabel = "Groq Model (${groqModels.size} available)",
-                    modelValue = groqModel,
-                    onModelValueChange = { groqModel = it },
-                    onOpenModelPicker = { activePicker = ModelPickerTarget.GROQ },
-                    onRefreshModels = { onRefreshGroqModels(groqKeys) },
-                    isRefreshingModels = isRefreshingModels,
-                    isTesting = testingProvider == "GROQ",
-                    testResult = providerTestResults["GROQ"],
-                    saveButtonLabel = "Save & Update",
-                    testButtonLabel = "Test Key",
-                    saveTag = "save_groq_key_btn",
-                    testTag = "test_groq_key_btn",
-                    inputTag = "groq_api_key_input",
-                    modelPickerTag = "groq_model_picker_btn",
-                    modelRefreshTag = "groq_model_refresh_btn",
-                    onSave = { onSaveGroq(groqKeys, groqModel) },
-                    onTest = { onTestApiKey(BrainEngine.GROQ_FAST, groqKeys, groqModel) },
-                    linkLabel = "Get a free key at Groq",
-                    onLinkClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.groq.com/keys")))
-                        }
+            // Clear All Keys Action
+            if (settings.customGeminiApiKey.isNotBlank() || settings.groqApiKey.isNotBlank()) {
+                item {
+                    OutlinedButton(
+                        onClick = { showClearKeysConfirm = true },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("clear_all_keys_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteForever,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Clear All Saved API Keys", color = MaterialTheme.colorScheme.error)
                     }
-                )
+                }
             }
 
             if (!keyTestStatus.isNullOrBlank()) {
@@ -256,10 +403,35 @@ fun ConnectionsSubScreen(
         }
     }
 
+    if (showClearKeysConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearKeysConfirm = false },
+            title = { Text("Clear Saved API Keys?") },
+            text = { Text("Both Brain and Voice encrypted keys will be removed from this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearKeysConfirm = false
+                        geminiKey = ""
+                        groqKeys = ""
+                        onClearAllKeys()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_keys_btn")
+                ) {
+                    Text("Clear Keys", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearKeysConfirm = false }) { Text("Cancel") }
+            },
+            modifier = Modifier.testTag("clear_keys_confirm_dialog")
+        )
+    }
+
     activePicker?.let { target ->
         val (title, options, selectedId) = when (target) {
-            ModelPickerTarget.GEMINI -> Triple("Select Gemini Model", geminiModels, geminiModel)
-            ModelPickerTarget.GROQ -> Triple("Select Groq Model", groqModels, groqModel)
+            ModelPickerTarget.GEMINI -> Triple("Select Brain Model", geminiModels, geminiModel)
+            ModelPickerTarget.GROQ -> Triple("Select Fast Voice Model", groqModels, groqModel)
         }
         ModelSelectionDialog(
             title = title,
@@ -308,17 +480,20 @@ private fun ApiConnectionCard(
     isTesting: Boolean,
     testResult: ApiKeyTestResult?,
     saveButtonLabel: String,
-    testButtonLabel: String,
+    saveAndTestButtonLabel: String,
     saveTag: String,
     testTag: String,
     inputTag: String,
+    visibilityTag: String,
     modelPickerTag: String,
     modelRefreshTag: String,
     onSave: () -> Unit,
-    onTest: () -> Unit,
+    onSaveAndTest: () -> Unit,
     linkLabel: String,
     onLinkClick: () -> Unit
 ) {
+    var keyVisible by remember { mutableStateOf(false) }
+
     SettingsGroupCard {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -331,7 +506,7 @@ private fun ApiConnectionCard(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
@@ -363,12 +538,55 @@ private fun ApiConnectionCard(
                 onValueChange = onInputChange,
                 placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                shape = RoundedCornerShape(16.dp),
+                visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { keyVisible = !keyVisible },
+                        modifier = Modifier.testTag(visibilityTag)
+                    ) {
+                        Icon(
+                            imageVector = if (keyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (keyVisible) "Hide API Key" else "Show API Key"
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(inputTag)
             )
+
+            Button(
+                onClick = onSave,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag(saveTag)
+            ) {
+                Text(saveButtonLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            OutlinedButton(
+                onClick = onSaveAndTest,
+                enabled = !isTesting,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag(testTag)
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Testing...")
+                } else {
+                    Text(saveAndTestButtonLabel, fontWeight = FontWeight.Medium)
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -410,41 +628,6 @@ private fun ApiConnectionCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onSave,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag(saveTag)
-                ) {
-                    Text(saveButtonLabel, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = !isTesting,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag(testTag)
-                ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Testing...")
-                    } else {
-                        Text(testButtonLabel)
-                    }
-                }
-            }
-
             if (testResult != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -473,14 +656,16 @@ private fun ApiConnectionCard(
 
             Row(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clickable(onClick = onLinkClick)
-                    .padding(vertical = 4.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = linkLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
