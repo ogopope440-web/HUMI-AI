@@ -27,8 +27,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service keeping HUMU AI's live voice recognition and speech replies active
- * continuously when the user minimizes the app or uses other apps (YouTube, WhatsApp, Chrome, etc.).
+ * Foreground service keeping HUMU AI's live voice conversation and optional "Hey HUMU" wake-word
+ * standby active when the user minimizes or closes the main window.
  */
 class HumuBackgroundVoiceService : Service() {
 
@@ -48,9 +48,11 @@ class HumuBackgroundVoiceService : Service() {
             ACTION_TOGGLE_MUTE -> runtime.toggleLiveMute()
             ACTION_END_CALL -> {
                 runtime.endLiveCall()
-                stopForegroundCompat()
-                stopSelf()
-                return START_NOT_STICKY
+                if (!runtime.settings.value.heyHumuEnabled) {
+                    stopForegroundCompat()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
         }
 
@@ -64,13 +66,23 @@ class HumuBackgroundVoiceService : Service() {
             return START_NOT_STICKY
         }
 
+        val heyHumu = runtime.settings.value.heyHumuEnabled
+        if (!runtime.isLiveCallActive.value && !heyHumu) {
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         promoteToForeground(
             statusLine = buildStatusLine(
+                isLive = runtime.isLiveCallActive.value,
+                heyHumu = heyHumu,
                 isListening = runtime.isListening.value,
                 isSpeaking = runtime.isSpeaking.value,
                 isThinking = runtime.aiTurnState.value is AiTurnState.Thinking,
                 isMuted = runtime.isMicMuted.value
             ),
+            isLive = runtime.isLiveCallActive.value,
             isMuted = runtime.isMicMuted.value
         )
         return START_STICKY
@@ -83,11 +95,18 @@ class HumuBackgroundVoiceService : Service() {
                 runtime.isListening,
                 runtime.isSpeaking,
                 runtime.aiTurnState,
-                runtime.isMicMuted
-            ) { live, listening, speaking, turnState, muted ->
-                Tuple5(live, listening, speaking, turnState is AiTurnState.Thinking, muted)
-            }.collect { (live, listening, speaking, thinking, muted) ->
-                if (!live) {
+                runtime.isMicMuted,
+                runtime.settings
+            ) { values ->
+                val live = values[0] as Boolean
+                val listening = values[1] as Boolean
+                val speaking = values[2] as Boolean
+                val turnState = values[3] as AiTurnState
+                val muted = values[4] as Boolean
+                val settings = values[5] as com.example.data.prefs.HumuSettings
+                Tuple6(live, settings.heyHumuEnabled, listening, speaking, turnState is AiTurnState.Thinking, muted)
+            }.collect { (live, heyHumu, listening, speaking, thinking, muted) ->
+                if (!live && !heyHumu) {
                     stopForegroundCompat()
                     stopSelf()
                 } else if (notificationStarted) {
@@ -95,7 +114,8 @@ class HumuBackgroundVoiceService : Service() {
                     mgr.notify(
                         NOTIFICATION_ID,
                         buildNotification(
-                            statusLine = buildStatusLine(listening, speaking, thinking, muted),
+                            statusLine = buildStatusLine(live, heyHumu, listening, speaking, thinking, muted),
+                            isLive = live,
                             isMuted = muted
                         )
                     )
@@ -104,8 +124,8 @@ class HumuBackgroundVoiceService : Service() {
         }
     }
 
-    private fun promoteToForeground(statusLine: String, isMuted: Boolean) {
-        val notification = buildNotification(statusLine, isMuted)
+    private fun promoteToForeground(statusLine: String, isLive: Boolean, isMuted: Boolean) {
+        val notification = buildNotification(statusLine, isLive, isMuted)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceCompat.startForeground(
                 this,
@@ -120,11 +140,14 @@ class HumuBackgroundVoiceService : Service() {
     }
 
     private fun buildStatusLine(
+        isLive: Boolean,
+        heyHumu: Boolean,
         isListening: Boolean,
         isSpeaking: Boolean,
         isThinking: Boolean,
         isMuted: Boolean
     ): String = when {
+        !isLive && heyHumu -> "'Hey HUMU' শুনতে প্রস্তুত — ডাকলেই সাড়া দেব"
         isMuted -> "মাইক মিউট আছে • কথা বলতে ট্যাপ করুন"
         isListening -> "শুনছি বস... (যেকোনো অ্যাপে কাজ করছে)"
         isThinking -> "ভাবছি..."
@@ -132,7 +155,7 @@ class HumuBackgroundVoiceService : Service() {
         else -> "ব্যাকগ্রাউন্ড ভয়েস অ্যাক্টিভ • কথা বলুন"
     }
 
-    private fun buildNotification(statusLine: String, isMuted: Boolean): android.app.Notification {
+    private fun buildNotification(statusLine: String, isLive: Boolean, isMuted: Boolean): android.app.Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_START_VOICE, true)
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -164,9 +187,9 @@ class HumuBackgroundVoiceService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("HUMU AI • Live Agent")
+            .setContentTitle(if (isLive) "HUMU AI • Live Agent" else "HUMU AI • Hey HUMU Standby")
             .setContentText(statusLine)
             .setContentIntent(openPending)
             .setOngoing(true)
@@ -174,15 +197,19 @@ class HumuBackgroundVoiceService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(
                 0,
-                if (isMuted) "Unmute" else "Mute",
+                when {
+                    !isLive -> "Talk Now"
+                    isMuted -> "Unmute"
+                    else -> "Mute"
+                },
                 mutePending
             )
-            .addAction(
-                0,
-                "End",
-                endPending
-            )
-            .build()
+
+        if (isLive) {
+            builder.addAction(0, "End", endPending)
+        }
+
+        return builder.build()
     }
 
     private fun stopForegroundCompat() {
@@ -212,8 +239,9 @@ class HumuBackgroundVoiceService : Service() {
         super.onDestroy()
     }
 
-    private data class Tuple5(
+    private data class Tuple6(
         val live: Boolean,
+        val heyHumu: Boolean,
         val listening: Boolean,
         val speaking: Boolean,
         val thinking: Boolean,

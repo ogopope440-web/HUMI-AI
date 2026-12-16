@@ -5,29 +5,65 @@ import java.nio.ByteOrder
 
 /**
  * Pure Kotlin helpers for:
- * 1) Strict female vs. male TTS voice classification across Google TTS / Samsung / Android engines.
- * 2) Converting Gemini TTS raw 16-bit PCM audio payloads into standard playable WAV files.
+ * 1) Strict female vs. male TTS voice classification across Google TTS / Samsung / Xiaomi / Android engines.
+ * 2) Wake-word detection for "Hey HUMU" / "হেই হুমু".
+ * 3) Converting Gemini TTS raw 16-bit PCM audio payloads into standard playable WAV files.
  */
 object VoiceAudioHelper {
 
     private val MALE_WORD_REGEX = Regex("\\bmale\\b")
     private val GUY_WORD_REGEX = Regex("\\bguy\\b")
+    private val MAN_WORD_REGEX = Regex("\\bman\\b")
     private val RATE_PARAM_REGEX = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE)
+
+    private val WAKE_PREFIX_REGEX = Regex(
+        "^(?:hey|hi|hello|ok|okay|yo|oh|o)?\\s*(?:humu|huma|hummu|হেই\\s*হুমু|হাই\\s*হুমু|ও\\s*হুমু|হুমু|হুমা)[,\\s:!?।-]*(.*)$",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+
+    fun extractWakeCommand(transcript: String): Pair<Boolean, String> {
+        val trimmed = transcript.trim()
+        if (trimmed.isEmpty()) return false to ""
+        val match = WAKE_PREFIX_REGEX.matchEntire(trimmed)
+        if (match != null) {
+            return true to match.groupValues[1].trim()
+        }
+        val lower = trimmed.lowercase()
+        val hasWakeWord = lower.contains("hey humu") ||
+            lower.contains("hi humu") ||
+            lower.contains("ok humu") ||
+            lower.contains("হেই হুমু") ||
+            lower.contains("ও হুমু") ||
+            lower == "হুমু" ||
+            lower == "humu"
+        return if (hasWakeWord) {
+            val remainder = trimmed
+                .replace(Regex("(?i)(hey|hi|ok|হেই|ও)\\s*(humu|হুমু)[,\\s:!?।-]*"), "")
+                .trim()
+            true to remainder
+        } else {
+            false to ""
+        }
+    }
 
     fun isLikelyMaleVoiceSignal(rawSignal: String): Boolean {
         val signal = rawSignal.lowercase()
         if (signal.isBlank()) return false
         if ("female" in signal || "woman" in signal) return false
         return MALE_WORD_REGEX.containsMatchIn(signal) ||
+            GUY_WORD_REGEX.containsMatchIn(signal) ||
+            MAN_WORD_REGEX.containsMatchIn(signal) ||
             signal.contains("-male") ||
             signal.contains("_male") ||
             signal.contains("-m00") ||
             signal.contains("-m01") ||
             signal.contains("-m02") ||
+            signal.contains("_m0") ||
             signal.contains("bng-x-bnm") ||
             signal.contains("-x-bnm") ||
             signal.contains("-x-bnd") ||
             signal.contains("-x-bne") ||
+            signal.contains("-x-bnb") ||
             signal.contains("bn-bd-x-bng") ||
             signal.contains("-x-bad") ||
             signal.contains("-iom") ||
@@ -44,17 +80,20 @@ object VoiceAudioHelper {
             signal.contains("prabhat") ||
             signal.contains("nabanil") ||
             signal.contains("bashkar") ||
+            signal.contains("arindam") ||
+            signal.contains("manish") ||
             signal.contains("rishi") ||
             signal.contains("hemant") ||
             signal.contains("daniel") ||
             signal.contains("arthur") ||
             signal.contains("oliver") ||
-            GUY_WORD_REGEX.containsMatchIn(signal) ||
             signal.contains("ryan") ||
             signal.contains("david") ||
             signal.contains("puck") ||
             signal.contains("charon") ||
-            signal.contains("fenrir")
+            signal.contains("fenrir") ||
+            signal.contains("orus") ||
+            signal.contains("algenib")
     }
 
     fun isLikelyFemaleVoiceSignal(rawSignal: String): Boolean {
@@ -89,6 +128,7 @@ object VoiceAudioHelper {
             signal.contains("en-au-x-auc") ||
             signal.contains("tanisha") ||
             signal.contains("nabanita") ||
+            signal.contains("kalpana") ||
             signal.contains("samantha") ||
             signal.contains("lekha") ||
             signal.contains("veena") ||

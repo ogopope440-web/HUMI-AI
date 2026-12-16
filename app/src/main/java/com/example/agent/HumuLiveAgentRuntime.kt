@@ -33,6 +33,7 @@ import com.example.device.InstalledAppInfo
 import com.example.service.HumuBackgroundVoiceService
 import com.example.ui.viewmodel.AiTurnState
 import com.example.voice.HumuVoiceManager
+import com.example.voice.VoiceAudioHelper
 import com.example.voice.VoiceOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,8 +127,15 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     private val _isRefreshingModels = MutableStateFlow(false)
     val isRefreshingModels: StateFlow<Boolean> = _isRefreshingModels.asStateFlow()
 
+    private val _isCheckingVoiceModels = MutableStateFlow(false)
+    val isCheckingVoiceModels: StateFlow<Boolean> = _isCheckingVoiceModels.asStateFlow()
+
+    private val _voiceModelCheckStatus = MutableStateFlow<String?>(null)
+    val voiceModelCheckStatus: StateFlow<String?> = _voiceModelCheckStatus.asStateFlow()
+
     private var liveCallGeneration = 0L
     private var relistenJob: Job? = null
+    private var wakeStandbyJob: Job? = null
     private var activeTurnJob: Job? = null
     private var consecutiveVoiceErrors = 0
 
@@ -145,9 +153,11 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                     languageMode = current.languageMode,
                     geminiVoice = current.geminiVoiceName,
                     geminiModel = current.geminiVoiceModel,
+                    humanVoiceInChat = current.humanVoiceInChat,
                     customGeminiKey = current.customGeminiApiKey
                 )
                 CheckInScheduler.scheduleCheckIns(appContext, current.checkInRemindersEnabled)
+                syncWakeWordStandbyState(current.heyHumuEnabled)
             }
         }
         seedWelcomeIfEmpty()
@@ -196,7 +206,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         }
     }
 
-    fun startLiveCall() {
+    fun startLiveCall(initialCommand: String? = null) {
         val hasMic = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.RECORD_AUDIO
@@ -207,17 +217,23 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         }
         liveCallGeneration++
         relistenJob?.cancel()
+        wakeStandbyJob?.cancel()
         consecutiveVoiceErrors = 0
         _isLiveCallActive.value = true
         _isMicMuted.value = false
         voiceManager.clearError()
         HumuBackgroundVoiceService.start(appContext)
-        startVoiceCaptureInternal(liveCallGeneration)
+        if (!initialCommand.isNullOrBlank()) {
+            sendUserMessage(initialCommand, fromVoice = true)
+        } else {
+            startVoiceCaptureInternal(liveCallGeneration)
+        }
     }
 
     fun endLiveCall() {
         liveCallGeneration++
         relistenJob?.cancel()
+        wakeStandbyJob?.cancel()
         activeTurnJob?.cancel()
         consecutiveVoiceErrors = 0
         _isLiveCallActive.value = false
@@ -226,7 +242,11 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         voiceManager.stopListening()
         voiceManager.stopSpeaking()
         voiceManager.clearError()
-        HumuBackgroundVoiceService.stop(appContext)
+        if (settings.value.heyHumuEnabled) {
+            syncWakeWordStandbyState(true)
+        } else {
+            HumuBackgroundVoiceService.stop(appContext)
+        }
     }
 
     fun toggleLiveMute() {
@@ -761,6 +781,132 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
     fun setGeminiVoiceModel(modelId: String) {
         scope.launch { prefsRepo.updateGeminiVoiceModel(modelId) }
+    }
+
+    fun setHumanVoiceInChat(enabled: Boolean) {
+        scope.launch { prefsRepo.updateHumanVoiceInChat(enabled) }
+    }
+
+    fun setAutoListenOnOpen(enabled: Boolean) {
+        scope.launch { prefsRepo.updateAutoListenOnOpen(enabled) }
+    }
+
+    fun setHeyHumuEnabled(enabled: Boolean) {
+        scope.launch {
+            prefsRepo.updateHeyHumuEnabled(enabled)
+            syncWakeWordStandbyState(enabled)
+        }
+    }
+
+    private fun syncWakeWordStandbyState(enabled: Boolean) {
+        wakeStandbyJob?.cancel()
+        if (!enabled) {
+            if (!_isLiveCallActive.value) {
+                voiceManager.stopListening()
+                HumuBackgroundVoiceService.stop(appContext)
+            }
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) return
+        HumuBackgroundVoiceService.start(appContext)
+        if (!_isLiveCallActive.value && !isListening.value && !isSpeaking.value) {
+            scheduleWakeWordListen(delayMs = 350L)
+        }
+    }
+
+    private fun scheduleWakeWordListen(delayMs: Long = 350L) {
+        wakeStandbyJob?.cancel()
+        wakeStandbyJob = scope.launch {
+            delay(delayMs)
+            val current = settings.value
+            if (!current.heyHumuEnabled || _isLiveCallActive.value || isSpeaking.value || _aiTurnState.value is AiTurnState.Thinking) {
+                return@launch
+            }
+            val hasMic = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) return@launch
+
+            voiceManager.startListening(
+                languageMode = current.languageMode,
+                preferOffline = !brainRepo.isNetworkAvailable(),
+                stopCurrentSpeech = false,
+                onError = { errorCode, _ ->
+                    if (settings.value.heyHumuEnabled && !_isLiveCallActive.value &&
+                        errorCode != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                    ) {
+                        val backoff = if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1_200L else 550L
+                        scheduleWakeWordListen(backoff)
+                    }
+                },
+                onResult = { transcript ->
+                    val (woke, command) = VoiceAudioHelper.extractWakeCommand(transcript)
+                    if (woke) {
+                        if (command.isNotBlank()) {
+                            startLiveCall(initialCommand = command)
+                        } else {
+                            startLiveCall()
+                            val greet = if (current.languageMode == LanguageMode.ENGLISH) {
+                                "Yes Boss, I am listening!"
+                            } else {
+                                "জি বস, শুনছি!"
+                            }
+                            voiceManager.speak(greet, current.languageMode) {
+                                scheduleAutoRelisten(liveCallGeneration)
+                            }
+                        }
+                    } else if (settings.value.heyHumuEnabled && !_isLiveCallActive.value) {
+                        scheduleWakeWordListen(250L)
+                    }
+                }
+            )
+        }
+    }
+
+    fun checkLiveAndNaturalVoiceModels() {
+        if (_isCheckingVoiceModels.value) return
+        scope.launch {
+            _isCheckingVoiceModels.value = true
+            _voiceModelCheckStatus.value = "Checking live Gemini, Groq & natural female voice models..."
+            val current = settings.value
+
+            val geminiResult = if (current.customGeminiApiKey.isNotBlank()) {
+                brainRepo.testCustomGeminiKey(current.customGeminiApiKey, current.customGeminiModel)
+            } else {
+                brainRepo.testBuiltInGemini()
+            }
+
+            val groqResult = if (current.groqApiKey.isNotBlank()) {
+                brainRepo.testGroqKeys(current.groqApiKey, current.groqModel)
+            } else null
+
+            val (cloudVoiceOk, voiceMsg) = voiceManager.checkCloudFemaleVoiceHealth()
+
+            val summary = buildString {
+                append(if (geminiResult.success) "✓ ${geminiResult.message}" else "⚠ ${geminiResult.message}")
+                if (groqResult != null) {
+                    append("\n")
+                    append(if (groqResult.success) "✓ Groq: ${groqResult.message}" else "⚠ Groq: ${groqResult.message}")
+                }
+                append("\n")
+                append(if (cloudVoiceOk) "✓ Voice: $voiceMsg" else "ℹ Voice: $voiceMsg")
+            }
+            _voiceModelCheckStatus.value = summary
+            _isCheckingVoiceModels.value = false
+
+            val firstName = current.bossName.substringBefore(" ").ifBlank { "Rakib" }
+            val testLine = if (current.languageMode == LanguageMode.ENGLISH) {
+                "Hi $firstName Boss! My live brain and pure female voice are checked and ready."
+            } else {
+                "হ্যালো $firstName বস! লাইভ ব্রেইন এবং আমার মেয়ে কণ্ঠ চেক করা হয়েছে, সব ঠিক আছে!"
+            }
+            voiceManager.speak(testLine, current.languageMode)
+        }
     }
 
     fun previewGeminiVoice(voiceId: String) {

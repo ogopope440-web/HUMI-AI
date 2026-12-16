@@ -48,6 +48,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import com.google.firebase.ai.type.Voice as GeminiAiVoice
 
 data class VoiceOption(
@@ -63,8 +64,8 @@ class HumuVoiceManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(16, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val assistantAudioAttributes = AudioAttributes.Builder()
@@ -87,6 +88,7 @@ class HumuVoiceManager(private val context: Context) {
     private var cachedBnVoice: Voice? = null
     private var cachedEnVoice: Voice? = null
     private var activeVoiceKey: String = ""
+    private var lastCloudTtsError: String? = null
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -121,7 +123,8 @@ class HumuVoiceManager(private val context: Context) {
     private var currentLanguageMode = LanguageMode.BENGALI
     private var preferredVoiceName = ""
     private var geminiVoiceName = GeminiFemaleVoice.ZEPHYR.voiceId
-    private var geminiVoiceModel = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId
+    private var geminiVoiceModel = GeminiVoiceModel.GEMINI_AUTO.modelId
+    private var humanVoiceInChat = true
     private var customGeminiApiKey = ""
 
     init {
@@ -142,6 +145,7 @@ class HumuVoiceManager(private val context: Context) {
                     languageMode = currentLanguageMode,
                     geminiVoice = geminiVoiceName,
                     geminiModel = geminiVoiceModel,
+                    humanVoiceInChat = humanVoiceInChat,
                     customGeminiKey = customGeminiApiKey
                 )
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -217,6 +221,7 @@ class HumuVoiceManager(private val context: Context) {
                 compareByDescending<Voice> { it.locale.language.equals("bn", ignoreCase = true) }
                     .thenByDescending { isLikelyFemaleVoice(it) }
                     .thenByDescending { it.isNetworkConnectionRequired }
+                    .thenBy { isVoiceNotInstalled(it) }
                     .thenByDescending { it.quality }
                     .thenBy { it.name }
             )
@@ -246,6 +251,7 @@ class HumuVoiceManager(private val context: Context) {
         languageMode: LanguageMode,
         geminiVoice: String = geminiVoiceName,
         geminiModel: String = geminiVoiceModel,
+        humanVoiceInChat: Boolean = this.humanVoiceInChat,
         customGeminiKey: String = customGeminiApiKey
     ) {
         currentPitch = pitch
@@ -254,7 +260,8 @@ class HumuVoiceManager(private val context: Context) {
         preferredVoiceName = voiceName
         currentLanguageMode = languageMode
         geminiVoiceName = geminiVoice.trim()
-        geminiVoiceModel = geminiModel.trim().ifBlank { GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId }
+        geminiVoiceModel = geminiModel.trim().ifBlank { GeminiVoiceModel.GEMINI_AUTO.modelId }
+        this.humanVoiceInChat = humanVoiceInChat
         customGeminiApiKey = customGeminiKey.trim()
         activeVoiceKey = ""
 
@@ -286,7 +293,7 @@ class HumuVoiceManager(private val context: Context) {
             activeVoiceKey = chosen.name
             engine.setPitch(effectiveFemalePitch(pitch, chosen))
         } else {
-            engine.setPitch(maxOf(pitch, 1.22f).coerceIn(1.0f, 1.5f))
+            engine.setPitch(maxOf(pitch, 1.28f).coerceIn(1.0f, 1.5f))
             val res = engine.setLanguage(targetLocale)
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                 engine.setLanguage(Locale("bn", "IN"))
@@ -295,28 +302,39 @@ class HumuVoiceManager(private val context: Context) {
     }
 
     private fun pickBestFemaleVoice(voices: List<Voice>, targetLocale: Locale): Voice? {
+        val onlineNow = isNetworkAvailable()
         val langVoices = voices.filter { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
-        val pool = if (langVoices.isNotEmpty()) langVoices else voices.filter { it.locale.language == "en" }
-        if (pool.isEmpty()) return null
+        val usableVoices = langVoices.filter { v ->
+            !isLikelyMaleVoice(v) &&
+                (!isVoiceNotInstalled(v) || (onlineNow && v.isNetworkConnectionRequired))
+        }
+        if (usableVoices.isEmpty()) {
+            // Do NOT fall back to a confirmed male voice!
+            return null
+        }
 
-        // Never pick a confirmed male voice when any female/non-male voice exists
-        val nonMale = pool.filterNot { isLikelyMaleVoice(it) }
-        val searchPool = if (nonMale.isNotEmpty()) nonMale else pool
-
-        // Strictly prioritize: confirmed female -> ONLINE neural network voice -> target country -> quality
-        return searchPool.sortedWith(
+        // Prioritize: confirmed female -> non-generic voice name -> online neural when online -> target country -> quality
+        return usableVoices.sortedWith(
             compareByDescending<Voice> { isLikelyFemaleVoice(it) }
-                .thenByDescending { it.isNetworkConnectionRequired }
+                .thenByDescending { !it.name.endsWith("-language", ignoreCase = true) }
+                .thenByDescending { onlineNow && it.isNetworkConnectionRequired }
+                .thenByDescending { !it.isNetworkConnectionRequired }
                 .thenByDescending { it.locale.country.equals(targetLocale.country, ignoreCase = true) }
                 .thenByDescending { it.quality }
         ).firstOrNull()
     }
 
+    private fun isVoiceNotInstalled(voice: Voice): Boolean {
+        val features = runCatching { voice.features }.getOrNull() ?: return false
+        return features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+    }
+
     private fun effectiveFemalePitch(requestedPitch: Float, voice: Voice?): Float {
         val base = when {
-            voice != null && isLikelyMaleVoice(voice) -> maxOf(requestedPitch, 1.35f)
-            voice != null && isLikelyFemaleVoice(voice) -> requestedPitch.coerceAtLeast(1.05f)
-            else -> maxOf(requestedPitch, 1.22f)
+            voice != null && isLikelyMaleVoice(voice) -> maxOf(requestedPitch, 1.40f)
+            voice != null && isLikelyFemaleVoice(voice) -> requestedPitch.coerceAtLeast(1.06f)
+            voice == null -> maxOf(requestedPitch, 1.32f)
+            else -> maxOf(requestedPitch, 1.24f)
         }
         return base.coerceIn(0.95f, 1.5f)
     }
@@ -342,6 +360,9 @@ class HumuVoiceManager(private val context: Context) {
         stopSpeaking()
         val engine = tts ?: return
         if (!ttsReady) return
+        if (cachedVoices.isEmpty() || cachedBnVoice == null) {
+            refreshVoices()
+        }
         engine.setSpeechRate(rate.coerceIn(0.75f, 1.6f))
         val allVoices = cachedVoices.ifEmpty {
             runCatching { engine.voices?.toList().orEmpty() }.getOrElse { emptyList() }
@@ -358,15 +379,22 @@ class HumuVoiceManager(private val context: Context) {
         if (resolved != null) {
             engine.voice = resolved
             activeVoiceKey = resolved.name
+            _activeVoiceStatus.value = "Previewing Female Voice (${resolved.name})"
+        } else {
+            _activeVoiceStatus.value = "Using Google Female tuning (no dedicated local female voice installed)"
         }
         engine.setPitch(effectiveFemalePitch(pitch, resolved))
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
+            if (resolved?.isNetworkConnectionRequired == true) {
+                putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "true")
+            }
         }
         val token = utteranceToken.incrementAndGet()
         activeCompletionToken = token
         onSpeechFinishedCallback = null
         _activeSpokenText.value = sampleText
+        _isSpeaking.value = true
         engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, params, token.toString())
     }
 
@@ -390,7 +418,7 @@ class HumuVoiceManager(private val context: Context) {
         }
 
         cloudVoiceJob = scope.launch {
-            val played = trySpeakWithGeminiFemaleVoice(clean, voiceName, token)
+            val played = trySpeakWithGeminiFemaleVoice(clean, voiceName, languageMode, token)
             if (!played && activeCompletionToken == token) {
                 withContext(Dispatchers.Main) {
                     if (activeCompletionToken == token) {
@@ -418,15 +446,16 @@ class HumuVoiceManager(private val context: Context) {
         onSpeechFinishedCallback = onCompleted
         _activeSpokenText.value = clean
 
-        // 1. Gemini Native Studio Female Voice (Zephyr / Aoede / Kore / Leda / ...) when online
+        // 1. Human-like Gemini Studio Female Voice (Zephyr / Aoede / Kore / Leda / ...) when enabled & online
         if (
+            humanVoiceInChat &&
             geminiVoiceName.isNotBlank() &&
             geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId &&
             isNetworkAvailable()
         ) {
             _isSpeaking.value = true
             cloudVoiceJob = scope.launch {
-                val played = trySpeakWithGeminiFemaleVoice(clean, geminiVoiceName, token)
+                val played = trySpeakWithGeminiFemaleVoice(clean, geminiVoiceName, languageMode, token)
                 if (!played && activeCompletionToken == token) {
                     withContext(Dispatchers.Main) {
                         if (activeCompletionToken == token) {
@@ -440,6 +469,51 @@ class HumuVoiceManager(private val context: Context) {
 
         // 2. Google Online Neural Female TTS (strictly filtered female, online voices preferred)
         speakWithGoogleOnlineFemaleTts(clean, languageMode, token)
+    }
+
+    suspend fun checkCloudFemaleVoiceHealth(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val safeVoice = geminiVoiceName.ifBlank { GeminiFemaleVoice.ZEPHYR.voiceId }
+        val candidates = resolveGeminiTtsCandidates()
+
+        if (customGeminiApiKey.isNotBlank()) {
+            val restAudio = trySynthesizeGeminiRestAudio(
+                text = "হ্যালো বস",
+                apiKey = customGeminiApiKey,
+                voiceName = safeVoice,
+                ttsModels = candidates
+            )
+            if (restAudio != null) {
+                return@withContext true to "Gemini Studio Female ($safeVoice • ${restAudio.third}) live"
+            }
+        }
+
+        for (modelId in candidates) {
+            val firebaseAudio = trySynthesizeFirebaseAiAudio("হ্যালো বস", safeVoice, modelId)
+            if (firebaseAudio != null) {
+                return@withContext true to "HUMU Cloud Female ($safeVoice • $modelId) live"
+            }
+        }
+
+        val reason = lastCloudTtsError?.let { " ($it)" }.orEmpty()
+        false to "Cloud studio voice unavailable$reason — using Google Female TTS"
+    }
+
+    private fun resolveGeminiTtsCandidates(): List<String> {
+        val preferred = geminiVoiceModel.trim()
+        return when {
+            preferred.isBlank() ||
+                preferred == GeminiVoiceModel.GEMINI_AUTO.modelId ||
+                preferred == GeminiVoiceModel.GOOGLE_ONLINE.modelId -> listOf(
+                GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+                GeminiVoiceModel.GEMINI_2_5_FLASH_TTS.modelId,
+                GeminiVoiceModel.GEMINI_2_5_PRO_TTS.modelId
+            )
+            else -> listOf(
+                preferred,
+                GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+                GeminiVoiceModel.GEMINI_2_5_FLASH_TTS.modelId
+            ).distinct()
+        }
     }
 
     private fun sanitizeForSpeech(raw: String): String =
@@ -457,27 +531,42 @@ class HumuVoiceManager(private val context: Context) {
             return
         }
 
+        // Lazy refresh in case Google TTS finished loading its neural voice list after onInit
+        if (cachedVoices.isEmpty() || cachedBnVoice == null || cachedEnVoice == null) {
+            refreshVoices()
+        }
+
         val hasBengaliScript = clean.any { it in '\u0980'..'\u09FF' }
         val explicitFemale = if (preferredVoiceName.isNotBlank()) {
             cachedVoices.firstOrNull { it.name == preferredVoiceName && !isLikelyMaleVoice(it) }
         } else null
 
         val desiredVoice = explicitFemale ?: when {
-            hasBengaliScript -> cachedBnVoice ?: cachedEnVoice
+            hasBengaliScript -> cachedBnVoice
             languageMode == LanguageMode.ENGLISH -> cachedEnVoice ?: cachedBnVoice
             else -> cachedBnVoice ?: cachedEnVoice
         }
 
-        if (desiredVoice != null && desiredVoice.name != activeVoiceKey) {
-            engine.voice = desiredVoice
-            activeVoiceKey = desiredVoice.name
-        }
-
-        _activeVoiceStatus.value = if (desiredVoice != null) {
+        if (desiredVoice != null) {
+            if (desiredVoice.name != activeVoiceKey) {
+                engine.voice = desiredVoice
+                activeVoiceKey = desiredVoice.name
+            }
             val net = if (desiredVoice.isNetworkConnectionRequired) "Online Neural" else "Google Female"
-            "Speaking via $net (${desiredVoice.locale.toLanguageTag()})"
+            val cloudHint = lastCloudTtsError?.let { " • Studio note: $it" }.orEmpty()
+            _activeVoiceStatus.value = "Speaking via $net (${desiredVoice.locale.toLanguageTag()})$cloudHint"
         } else {
-            "Speaking via Google Female TTS"
+            val fallbackLocale = if (hasBengaliScript || languageMode != LanguageMode.ENGLISH) {
+                Locale("bn", "BD")
+            } else {
+                Locale("en", "US")
+            }
+            val langRes = engine.setLanguage(fallbackLocale)
+            if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale("bn", "IN"))
+            }
+            _activeVoiceStatus.value =
+                "No female device Bengali voice found — add a Gemini key or install Google Female voice"
         }
 
         engine.setPitch(effectiveFemalePitch(currentPitch, desiredVoice))
@@ -485,6 +574,9 @@ class HumuVoiceManager(private val context: Context) {
 
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, currentVolume)
+            if (desiredVoice?.isNetworkConnectionRequired == true) {
+                putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "true")
+            }
         }
         _isSpeaking.value = true
         val res = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, token.toString())
@@ -496,31 +588,31 @@ class HumuVoiceManager(private val context: Context) {
     private suspend fun trySpeakWithGeminiFemaleVoice(
         text: String,
         voiceName: String,
+        languageMode: LanguageMode,
         token: Long
     ): Boolean {
         val safeVoice = voiceName.ifBlank { GeminiFemaleVoice.ZEPHYR.voiceId }
-        val preferred = geminiVoiceModel.takeIf { it != GeminiVoiceModel.GOOGLE_ONLINE.modelId }
-            ?: GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId
+        val candidates = resolveGeminiTtsCandidates()
+        lastCloudTtsError = null
 
-        // Try user's Custom Gemini REST key first if provided
+        // 1. Try user's Custom Gemini REST key first if provided (works in ALL APK installs, no AppCheck needed)
         if (customGeminiApiKey.isNotBlank()) {
-            val restCandidates = listOf(preferred, "gemini-2.5-flash-preview-tts").distinct()
-            val restAudio = trySynthesizeGeminiRestAudio(text, customGeminiApiKey, safeVoice, restCandidates)
+            val restAudio = trySynthesizeGeminiRestAudio(text, customGeminiApiKey, safeVoice, candidates)
             if (restAudio != null) {
                 _activeVoiceStatus.value = "Gemini Studio Female • $safeVoice (${restAudio.third})"
-                return playEncodedOrPcmAudio(restAudio.first, restAudio.second, token)
+                return playEncodedOrPcmAudio(restAudio.first, restAudio.second, text, languageMode, token)
             }
         }
-        // Built-in Firebase AI Logic TTS (try preferred model then fast fallback model)
-        val firebaseCandidates = listOf(preferred, "gemini-2.5-flash-preview-tts").distinct()
-        for (modelId in firebaseCandidates) {
+
+        // 2. Built-in Firebase AI Logic TTS
+        for (modelId in candidates) {
             val firebaseAudio = trySynthesizeFirebaseAiAudio(text, safeVoice, modelId)
             if (firebaseAudio != null) {
                 _activeVoiceStatus.value = "Gemini Cloud Female • $safeVoice ($modelId)"
-                return playEncodedOrPcmAudio(firebaseAudio.first, firebaseAudio.second, token)
+                return playEncodedOrPcmAudio(firebaseAudio.first, firebaseAudio.second, text, languageMode, token)
             }
         }
-        _activeVoiceStatus.value = "Fallback to Google Online Female TTS"
+
         return false
     }
 
@@ -538,7 +630,7 @@ class HumuVoiceManager(private val context: Context) {
                     speechConfig = SpeechConfig(GeminiAiVoice(voiceName))
                 }
             )
-            val response = withTimeout(5_500L) {
+            val response = withTimeout(15_000L) {
                 ttsModel.generateContent(text)
             }
             val audioPart = response.inlineDataParts.firstOrNull {
@@ -548,13 +640,20 @@ class HumuVoiceManager(private val context: Context) {
             if (audioPart != null) {
                 audioPart.inlineData to audioPart.mimeType
             } else {
+                lastCloudTtsError = "Empty audio from $modelId"
                 Log.w(TAG, "Firebase AI TTS ($modelId) returned no audio part for voice=$voiceName")
                 null
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Firebase AI female TTS ($modelId) failed for $voiceName: ${e.message}")
+            val rawMsg = e.message.orEmpty()
+            lastCloudTtsError = when {
+                "403" in rawMsg || "app check" in rawMsg.lowercase() -> "Add Gemini API key for Studio voice"
+                "timeout" in rawMsg.lowercase() -> "Slow network timeout"
+                else -> rawMsg.take(48).ifBlank { "Cloud TTS error" }
+            }
+            Log.w(TAG, "Firebase AI female TTS ($modelId) failed for $voiceName: $rawMsg")
             null
         }
     }
@@ -602,7 +701,12 @@ class HumuVoiceManager(private val context: Context) {
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        Log.w(TAG, "Gemini REST TTS ($modelId) HTTP ${resp.code}")
+                        val errBody = resp.body?.string().orEmpty()
+                        val errMsg = runCatching {
+                            JSONObject(errBody).getJSONObject("error").getString("message")
+                        }.getOrElse { "HTTP ${resp.code}" }
+                        lastCloudTtsError = errMsg.take(56)
+                        Log.w(TAG, "Gemini REST TTS ($modelId) HTTP ${resp.code}: $errMsg")
                         return@use
                     }
                     val raw = resp.body?.string().orEmpty()
@@ -621,16 +725,24 @@ class HumuVoiceManager(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
+                lastCloudTtsError = e.message?.take(48)
                 Log.w(TAG, "Gemini REST TTS ($modelId) exception: ${e.message}")
             }
         }
         return null
     }
 
-    private fun playEncodedOrPcmAudio(rawBytes: ByteArray, mimeType: String?, token: Long): Boolean {
+    private fun playEncodedOrPcmAudio(
+        rawBytes: ByteArray,
+        mimeType: String?,
+        fallbackText: String,
+        languageMode: LanguageMode,
+        token: Long
+    ): Boolean {
         if (rawBytes.isEmpty()) return false
         if (activeCompletionToken != token) return true
 
+        cleanupOldTempAudioFiles()
         val (playableBytes, ext) = VoiceAudioHelper.ensurePlayableAudio(rawBytes, mimeType)
         val tempFile = File(context.cacheDir, "humu_tts_${System.currentTimeMillis()}.$ext")
         tempFile.writeBytes(playableBytes)
@@ -649,10 +761,19 @@ class HumuVoiceManager(private val context: Context) {
                     setOnPreparedListener {
                         if (activeCompletionToken == token) {
                             _isSpeaking.value = true
-                            runCatching {
-                                playbackParams = playbackParams.setSpeed(currentRate.coerceIn(0.75f, 1.50f))
+                            val started = runCatching {
+                                start()
+                                if (abs(currentRate - 1.0f) >= 0.02f) {
+                                    runCatching {
+                                        playbackParams = playbackParams.setSpeed(currentRate.coerceIn(0.75f, 1.50f))
+                                    }
+                                }
+                                true
+                            }.getOrDefault(false)
+                            if (!started) {
+                                runCatching { tempFile.delete() }
+                                speakWithGoogleOnlineFemaleTts(fallbackText, languageMode, token)
                             }
-                            start()
                         }
                     }
                     setOnCompletionListener {
@@ -661,25 +782,41 @@ class HumuVoiceManager(private val context: Context) {
                     }
                     setOnErrorListener { _, _, _ ->
                         runCatching { tempFile.delete() }
-                        notifySpeechDone(token)
+                        if (activeCompletionToken == token) {
+                            speakWithGoogleOnlineFemaleTts(fallbackText, languageMode, token)
+                        } else {
+                            notifySpeechDone(token)
+                        }
                         true
                     }
                     prepareAsync()
                 }
             }.onFailure {
                 runCatching { tempFile.delete() }
-                notifySpeechDone(token)
+                if (activeCompletionToken == token) {
+                    speakWithGoogleOnlineFemaleTts(fallbackText, languageMode, token)
+                } else {
+                    notifySpeechDone(token)
+                }
             }
         }
         return true
+    }
+
+    private fun cleanupOldTempAudioFiles() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 120_000L
+            context.cacheDir.listFiles { _, name -> name.startsWith("humu_tts_") }
+                ?.filter { it.lastModified() < cutoff }
+                ?.forEach { it.delete() }
+        }
     }
 
     private fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun stopSpeaking() {
@@ -700,6 +837,7 @@ class HumuVoiceManager(private val context: Context) {
     fun startListening(
         languageMode: LanguageMode,
         preferOffline: Boolean,
+        stopCurrentSpeech: Boolean = true,
         onError: ((Int, String) -> Unit)? = null,
         onResult: (String) -> Unit
     ) {
@@ -707,7 +845,9 @@ class HumuVoiceManager(private val context: Context) {
         onErrorCallback = onError
         _voiceError.value = null
         mainHandler.post {
-            stopSpeaking()
+            if (stopCurrentSpeech) {
+                stopSpeaking()
+            }
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 val msg = "Speech recognition service unavailable on this device."
                 _voiceError.value = msg
@@ -788,7 +928,6 @@ class HumuVoiceManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageMode.speechLocale)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    // Snappy end-of-speech thresholds so HUMU answers right when Boss finishes speaking
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 400L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)

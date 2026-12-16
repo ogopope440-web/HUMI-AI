@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +61,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.accessibility.HumuAccessibilityBridge
 import com.example.ai.configureAppCheck
 import com.example.data.prefs.LanguageMode
+import com.example.service.HumuNotificationListenerService
 import com.example.ui.components.HumuFloatingBottomBar
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HistoryScreen
@@ -159,6 +161,8 @@ fun HumuMainShell(
     val geminiModels by viewModel.geminiModels.collectAsStateWithLifecycle()
     val groqModels by viewModel.groqModels.collectAsStateWithLifecycle()
     val isRefreshingModels by viewModel.isRefreshingModels.collectAsStateWithLifecycle()
+    val isCheckingVoiceModels by viewModel.isCheckingVoiceModels.collectAsStateWithLifecycle()
+    val voiceModelCheckStatus by viewModel.voiceModelCheckStatus.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(HumuTab.HOME) }
     var showLiveOrbScreen by remember { mutableStateOf(false) }
@@ -177,6 +181,12 @@ fun HumuMainShell(
     }
 
     var hasPhonePermissions by remember { mutableStateOf(checkPhonePermissionsGranted()) }
+    var isNotificationAccessEnabled by remember {
+        mutableStateOf(HumuNotificationListenerService.isEnabled(context))
+    }
+    var isSystemWriteEnabled by remember {
+        mutableStateOf(Settings.System.canWrite(context))
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -247,6 +257,8 @@ fun HumuMainShell(
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.setAppInForeground(true)
                     hasPhonePermissions = checkPhonePermissionsGranted()
+                    isNotificationAccessEnabled = HumuNotificationListenerService.isEnabled(context)
+                    isSystemWriteEnabled = Settings.System.canWrite(context)
                     viewModel.refreshConnectivityAndAccessibility()
                     viewModel.refreshInstalledApps()
                 }
@@ -378,6 +390,9 @@ fun HumuMainShell(
                                 savedChatsCount = messages.size,
                                 savedMemoriesCount = agentMemories.size,
                                 isAccessibilityConnected = isAccessibilityConnected,
+                                isNotificationAccessEnabled = isNotificationAccessEnabled,
+                                isSystemWriteEnabled = isSystemWriteEnabled,
+                                hasPhonePermissions = hasPhonePermissions,
                                 availableVoices = availableVoices,
                                 geminiModels = geminiModels,
                                 groqModels = groqModels,
@@ -386,6 +401,8 @@ fun HumuMainShell(
                                 providerTestResults = providerTestResults,
                                 keyTestStatus = keyTestStatus,
                                 activeVoiceStatus = activeVoiceStatus,
+                                isCheckingVoiceModels = isCheckingVoiceModels,
+                                voiceModelCheckStatus = voiceModelCheckStatus,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetLanguageMode = viewModel::setLanguageMode,
                                 onSetBrainEngine = viewModel::setBrainEngine,
@@ -397,6 +414,10 @@ fun HumuMainShell(
                                 onRefreshGroqModels = viewModel::refreshGroqModels,
                                 onSetGeminiVoice = viewModel::setGeminiVoice,
                                 onSetGeminiVoiceModel = viewModel::setGeminiVoiceModel,
+                                onSetHumanVoiceInChat = viewModel::setHumanVoiceInChat,
+                                onSetAutoListenOnOpen = viewModel::setAutoListenOnOpen,
+                                onSetHeyHumuEnabled = viewModel::setHeyHumuEnabled,
+                                onCheckLiveAndNaturalVoiceModels = viewModel::checkLiveAndNaturalVoiceModels,
                                 onPreviewGeminiVoice = viewModel::previewGeminiVoice,
                                 onApplyFemalePreset = viewModel::applyFemaleVoicePreset,
                                 onRefreshDeviceVoices = viewModel::refreshDeviceVoices,
@@ -404,11 +425,19 @@ fun HumuMainShell(
                                 onTestApiKey = viewModel::testApiKey,
                                 onClearKeyStatus = viewModel::clearKeyTestStatus,
                                 onUpdateVoice = viewModel::updateVoiceSettings,
-                                onPreviewVoice = viewModel::previewFemaleVoice,
                                 onUpdateBossProfile = viewModel::updateBossProfile,
                                 onClearChatHistory = viewModel::clearChatHistory,
                                 onClearMemories = viewModel::clearMemories,
-                                onOpenControlsTab = { HumuAccessibilityBridge.openAccessibilitySettings(context) },
+                                onRequestPhonePermissions = {
+                                    val perms = buildList {
+                                        add(Manifest.permission.RECORD_AUDIO)
+                                        add(Manifest.permission.READ_CONTACTS)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            add(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }.toTypedArray()
+                                    allPhonePermissionsLauncher.launch(perms)
+                                },
                                 modifier = Modifier.padding(bottom = if (isWideScreen) 0.dp else 84.dp)
                             )
                         }

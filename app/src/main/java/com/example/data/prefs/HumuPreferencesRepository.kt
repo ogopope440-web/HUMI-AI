@@ -26,12 +26,32 @@ enum class LanguageMode(val label: String, val speechLocale: String) {
     BILINGUAL("Auto (বাংলা + English)", "bn-BD")
 }
 
-enum class BrainEngine(val title: String, val subtitle: String) {
-    AUTO_HYBRID("Gemini + Groq Hybrid (Fastest)", "Uses Groq speed + Gemini intelligence together automatically"),
-    HUMU_CLOUD("HUMU Cloud (Gemini)", "Built-in Gemini AI — no API key needed"),
-    CUSTOM_GEMINI("Custom Gemini Key", "Uses your personal Gemini API key"),
-    GROQ_FAST("Groq Ultra-Fast", "Uses your Groq API key(s) (Llama 3.3 / 4)"),
-    OFFLINE_LOCAL("Offline Brain", "100% offline voice commands & local chat")
+enum class BrainEngine(val title: String, val shortLabel: String, val subtitle: String) {
+    AUTO_HYBRID(
+        "Auto - always the newest",
+        "Auto - always the newest",
+        "Gemini + Groq Hybrid — fastest speed & smartest brain"
+    ),
+    HUMU_CLOUD(
+        "HUMU Cloud (Gemini)",
+        "HUMU Cloud (Gemini)",
+        "Built-in Gemini AI — no API key needed"
+    ),
+    CUSTOM_GEMINI(
+        "Custom Gemini Key",
+        "Custom Gemini Key",
+        "Uses your personal Gemini API key"
+    ),
+    GROQ_FAST(
+        "Groq Ultra-Fast",
+        "Groq Ultra-Fast",
+        "Uses your Groq API key(s) (Llama 3.3 / 4)"
+    ),
+    OFFLINE_LOCAL(
+        "Offline Brain",
+        "Offline Brain",
+        "100% offline voice commands & local chat"
+    )
 }
 
 enum class PersonalityMode(val label: String, val promptHint: String) {
@@ -63,10 +83,10 @@ enum class FemaleVoicePreset(
     val pitch: Float,
     val rate: Float
 ) {
-    HUMU_WARM("HUMU Natural (Warm)", "Sweet, caring & clear Bengali female", 1.14f, 1.05f),
-    ZEPHYR_BRIGHT("Zephyr (Bright)", "Crisp, cheerful & energetic female", 1.22f, 1.12f),
-    NADIA_SOFT("Nadia (Soft & Calm)", "Gentle, soothing & relaxed female", 1.06f, 0.96f),
-    TANIA_SMART("Tania (Fast & Smart)", "Sharp, expressive & quick response", 1.17f, 1.18f)
+    HUMU_WARM("HUMU Natural (Warm)", "Sweet, caring & clear Bengali female", 1.14f, 0.95f),
+    ZEPHYR_BRIGHT("Zephyr (Bright)", "Crisp, cheerful & energetic female", 1.20f, 1.00f),
+    NADIA_SOFT("Nadia (Soft & Calm)", "Gentle, soothing & relaxed female", 1.08f, 0.92f),
+    TANIA_SMART("Tania (Fast & Smart)", "Sharp, expressive & quick response", 1.16f, 1.08f)
 }
 
 enum class GeminiFemaleVoice(
@@ -83,7 +103,7 @@ enum class GeminiFemaleVoice(
     DESPINA("Despina", "Despina - Smooth", "Gentle, polite & melodic female"),
     SULAFAT("Sulafat", "Sulafat - Affectionate", "Deeply warm & caring companion female"),
     VINDEMIATRIX("Vindemiatrix", "Vindemiatrix - Calm", "Soothing, peaceful & soft female"),
-    OFF("", "Off - Google Online Female", "Streams Google online neural female voice")
+    OFF("", "Google Online Female", "Streams Google online neural female voice")
 }
 
 enum class GeminiVoiceModel(
@@ -91,10 +111,31 @@ enum class GeminiVoiceModel(
     val title: String,
     val subtitle: String
 ) {
-    GEMINI_3_1_FLASH_TTS("gemini-3.1-flash-tts-preview", "Gemini 3.1 Flash TTS", "Latest natural human-like studio female (Recommended)"),
-    GEMINI_2_5_FLASH_TTS("gemini-2.5-flash-preview-tts", "Gemini 2.5 Flash TTS", "Fast & expressive Bengali/English female"),
-    GEMINI_2_5_PRO_TTS("gemini-2.5-pro-preview-tts", "Gemini 2.5 Pro TTS", "Rich expressive studio female narration"),
-    GOOGLE_ONLINE("google-online-female", "Google Online Female", "Instant streaming Google online neural female voice")
+    GEMINI_AUTO(
+        "auto",
+        "Auto - always the newest",
+        "Automatically picks the newest working Gemini natural female voice (Recommended)"
+    ),
+    GEMINI_3_1_FLASH_TTS(
+        "gemini-3.1-flash-tts-preview",
+        "Gemini 3.1 Flash TTS",
+        "Latest natural human-like studio female voice"
+    ),
+    GEMINI_2_5_FLASH_TTS(
+        "gemini-2.5-flash-preview-tts",
+        "Gemini 2.5 Flash TTS",
+        "Fast & expressive Bengali/English female voice"
+    ),
+    GEMINI_2_5_PRO_TTS(
+        "gemini-2.5-pro-preview-tts",
+        "Gemini 2.5 Pro TTS",
+        "Rich expressive studio female narration"
+    ),
+    GOOGLE_ONLINE(
+        "google-online-female",
+        "Google Online Female",
+        "Instant streaming Google online neural female voice"
+    )
 }
 
 data class HumuSettings(
@@ -109,13 +150,15 @@ data class HumuSettings(
     val groqApiKey: String = "",
     val groqModel: String = ApiModelUpdater.DEFAULT_GROQ_MODEL,
     val geminiVoiceName: String = GeminiFemaleVoice.ZEPHYR.voiceId,
-    val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+    val geminiVoiceModel: String = GeminiVoiceModel.GEMINI_AUTO.modelId,
+    val humanVoiceInChat: Boolean = true,
     val ttsPitch: Float = 1.18f,
     val ttsRate: Float = 0.95f,
     val voiceVolume: Float = 0.92f,
     val selectedVoiceName: String = "",
     val autoSpeakReplies: Boolean = true,
     val autoListenOnOpen: Boolean = false,
+    val heyHumuEnabled: Boolean = false,
     val checkInRemindersEnabled: Boolean = true
 )
 
@@ -134,15 +177,18 @@ class HumuPreferencesRepository(private val context: Context) {
         val GROQ_MODEL = stringPreferencesKey("groq_model")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
         val GEMINI_VOICE_MODEL = stringPreferencesKey("gemini_voice_model")
+        val HUMAN_VOICE_IN_CHAT = booleanPreferencesKey("human_voice_in_chat")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val VOICE_VOLUME = floatPreferencesKey("voice_volume")
         val SELECTED_VOICE = stringPreferencesKey("selected_voice")
         val AUTO_SPEAK = booleanPreferencesKey("auto_speak")
         val AUTO_LISTEN = booleanPreferencesKey("auto_listen")
+        val HEY_HUMU = booleanPreferencesKey("hey_humu_enabled")
         val CHECKIN_REMINDERS = booleanPreferencesKey("checkin_reminders")
         val SPEED_95_MIGRATED = booleanPreferencesKey("speed_95_migrated")
         val HYBRID_BRAIN_MIGRATED = booleanPreferencesKey("hybrid_brain_migrated")
+        val FEMALE_VOICE_AUTO_MIGRATED = booleanPreferencesKey("female_voice_auto_migrated")
     }
 
     val settingsFlow: Flow<HumuSettings> = context.dataStore.data.map { prefs ->
@@ -152,6 +198,22 @@ class HumuPreferencesRepository(private val context: Context) {
             prefs[Keys.HYBRID_BRAIN_MIGRATED] != true -> BrainEngine.AUTO_HYBRID
             else -> storedEngine ?: BrainEngine.AUTO_HYBRID
         }
+        val voiceAutoMigrated = prefs[Keys.FEMALE_VOICE_AUTO_MIGRATED] == true
+        val resolvedGeminiVoice = prefs[Keys.GEMINI_VOICE_NAME]?.takeIf {
+            voiceAutoMigrated || it.isNotBlank()
+        } ?: GeminiFemaleVoice.ZEPHYR.voiceId
+        val resolvedVoiceModel = if (!voiceAutoMigrated) {
+            GeminiVoiceModel.GEMINI_AUTO.modelId
+        } else {
+            prefs[Keys.GEMINI_VOICE_MODEL]?.takeIf { it.isNotBlank() }
+                ?: GeminiVoiceModel.GEMINI_AUTO.modelId
+        }
+        val resolvedHumanVoice = if (!voiceAutoMigrated) {
+            true
+        } else {
+            prefs[Keys.HUMAN_VOICE_IN_CHAT] ?: true
+        }
+
         HumuSettings(
             bossName = prefs[Keys.BOSS_NAME]?.takeIf { it.isNotBlank() } ?: "Rakib Mahmud",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
@@ -166,8 +228,9 @@ class HumuPreferencesRepository(private val context: Context) {
             customGeminiModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(prefs[Keys.CUSTOM_GEMINI_MODEL] ?: ""),
             groqApiKey = prefs[Keys.GROQ_KEY] ?: "",
             groqModel = ApiModelUpdater.migrateGroqModelIfDeprecated(prefs[Keys.GROQ_MODEL] ?: ""),
-            geminiVoiceName = prefs[Keys.GEMINI_VOICE_NAME] ?: GeminiFemaleVoice.ZEPHYR.voiceId,
-            geminiVoiceModel = prefs[Keys.GEMINI_VOICE_MODEL] ?: GeminiVoiceModel.GEMINI_3_1_FLASH_TTS.modelId,
+            geminiVoiceName = resolvedGeminiVoice,
+            geminiVoiceModel = resolvedVoiceModel,
+            humanVoiceInChat = resolvedHumanVoice,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.18f,
             ttsRate = run {
                 val stored = prefs[Keys.TTS_RATE]
@@ -182,6 +245,7 @@ class HumuPreferencesRepository(private val context: Context) {
             selectedVoiceName = prefs[Keys.SELECTED_VOICE] ?: "",
             autoSpeakReplies = prefs[Keys.AUTO_SPEAK] ?: true,
             autoListenOnOpen = prefs[Keys.AUTO_LISTEN] ?: false,
+            heyHumuEnabled = prefs[Keys.HEY_HUMU] ?: false,
             checkInRemindersEnabled = prefs[Keys.CHECKIN_REMINDERS] ?: true
         )
     }
@@ -224,11 +288,34 @@ class HumuPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateGeminiVoiceName(voiceId: String) {
-        context.dataStore.edit { it[Keys.GEMINI_VOICE_NAME] = voiceId.trim() }
+        context.dataStore.edit {
+            it[Keys.GEMINI_VOICE_NAME] = voiceId.trim()
+            it[Keys.FEMALE_VOICE_AUTO_MIGRATED] = true
+        }
     }
 
     suspend fun updateGeminiVoiceModel(modelId: String) {
-        context.dataStore.edit { it[Keys.GEMINI_VOICE_MODEL] = modelId.trim() }
+        context.dataStore.edit {
+            it[Keys.GEMINI_VOICE_MODEL] = modelId.trim()
+            it[Keys.FEMALE_VOICE_AUTO_MIGRATED] = true
+        }
+    }
+
+    suspend fun updateHumanVoiceInChat(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.HUMAN_VOICE_IN_CHAT] = enabled
+            it[Keys.FEMALE_VOICE_AUTO_MIGRATED] = true
+            if (enabled && it[Keys.GEMINI_VOICE_NAME].isNullOrBlank()) {
+                it[Keys.GEMINI_VOICE_NAME] = GeminiFemaleVoice.ZEPHYR.voiceId
+            }
+            if (enabled && it[Keys.GEMINI_VOICE_MODEL] == GeminiVoiceModel.GOOGLE_ONLINE.modelId) {
+                it[Keys.GEMINI_VOICE_MODEL] = GeminiVoiceModel.GEMINI_AUTO.modelId
+            }
+        }
+    }
+
+    suspend fun updateHeyHumuEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HEY_HUMU] = enabled }
     }
 
     suspend fun updateVoiceSettings(
@@ -247,6 +334,7 @@ class HumuPreferencesRepository(private val context: Context) {
             it[Keys.SELECTED_VOICE] = voiceName
             it[Keys.AUTO_SPEAK] = autoSpeak
             it[Keys.AUTO_LISTEN] = autoListen
+            it[Keys.FEMALE_VOICE_AUTO_MIGRATED] = true
         }
     }
 

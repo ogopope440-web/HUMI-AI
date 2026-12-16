@@ -308,10 +308,27 @@ class ExampleUnitTest {
 
   @Test
   fun brainJsonParserAndQuestionGuardsWorkCorrectly() {
-    // Default speech speed must be 95% (0.95f) and default brain must be Gemini + Groq Hybrid
+    // Default speech speed must be 95% (0.95f), humanVoiceInChat ON, GEMINI_AUTO, and hybrid brain
     val defaults = com.example.data.prefs.HumuSettings()
     assertEquals(0.95f, defaults.ttsRate, 0.001f)
+    assertTrue(defaults.humanVoiceInChat)
+    assertEquals(com.example.data.prefs.GeminiVoiceModel.GEMINI_AUTO.modelId, defaults.geminiVoiceModel)
+    assertEquals(com.example.data.prefs.GeminiFemaleVoice.ZEPHYR.voiceId, defaults.geminiVoiceName)
     assertEquals(com.example.data.prefs.BrainEngine.AUTO_HYBRID, defaults.brainEngine)
+
+    // Wake phrase detection ("Hey HUMU" / "হেই হুমু")
+    val wakeWithCmd = com.example.voice.VoiceAudioHelper.extractWakeCommand("Hey HUMU open YouTube")
+    assertTrue(wakeWithCmd.first)
+    assertEquals("open YouTube", wakeWithCmd.second)
+    val wakeBnOnly = com.example.voice.VoiceAudioHelper.extractWakeCommand("হেই হুমু")
+    assertTrue(wakeBnOnly.first)
+    assertEquals("", wakeBnOnly.second)
+    assertFalse(com.example.voice.VoiceAudioHelper.extractWakeCommand("আজকে আবহাওয়া কেমন").first)
+
+    // Expanded male voice rejection
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("bn-bd-x-bnb-local"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyMaleVoiceSignal("Orus"))
+    assertTrue(com.example.voice.VoiceAudioHelper.isLikelyFemaleVoiceSignal("Kalpana"))
 
     // Markdown fenced JSON parses cleanly
     val fenced = """

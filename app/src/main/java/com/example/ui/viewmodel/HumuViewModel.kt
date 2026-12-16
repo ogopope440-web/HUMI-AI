@@ -89,6 +89,8 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     val geminiModels: StateFlow<List<ApiModelOption>> = runtime.geminiModels
     val groqModels: StateFlow<List<ApiModelOption>> = runtime.groqModels
     val isRefreshingModels: StateFlow<Boolean> = runtime.isRefreshingModels
+    val isCheckingVoiceModels: StateFlow<Boolean> = runtime.isCheckingVoiceModels
+    val voiceModelCheckStatus: StateFlow<String?> = runtime.voiceModelCheckStatus
 
     fun setAppInForeground(inForeground: Boolean) = runtime.setAppInForeground(inForeground)
 
@@ -143,6 +145,14 @@ class HumuViewModel(application: Application) : AndroidViewModel(application) {
     fun setGeminiVoice(voiceId: String) = runtime.setGeminiVoice(voiceId)
 
     fun setGeminiVoiceModel(modelId: String) = runtime.setGeminiVoiceModel(modelId)
+
+    fun setHumanVoiceInChat(enabled: Boolean) = runtime.setHumanVoiceInChat(enabled)
+
+    fun setAutoListenOnOpen(enabled: Boolean) = runtime.setAutoListenOnOpen(enabled)
+
+    fun setHeyHumuEnabled(enabled: Boolean) = runtime.setHeyHumuEnabled(enabled)
+
+    fun checkLiveAndNaturalVoiceModels() = runtime.checkLiveAndNaturalVoiceModels()
 
     fun previewGeminiVoice(voiceId: String) = runtime.previewGeminiVoice(voiceId)
 
