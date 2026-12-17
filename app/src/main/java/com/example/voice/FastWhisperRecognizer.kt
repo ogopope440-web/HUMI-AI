@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -28,17 +29,28 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Low-latency Groq Whisper ("Voice keys") speech recognizer using 16kHz PCM AudioRecord +
- * RMS Voice Activity Detection (VAD) with trailing-silence endpointer (~420ms) and pre-roll buffer.
+ * RMS Voice Activity Detection (VAD) with trailing-silence endpointer (~290ms) and pre-roll buffer.
  * Automatically notifies caller to fall back to Android SpeechRecognizer if mic init or cloud fails.
  */
 class FastWhisperRecognizer(
     private val scope: CoroutineScope
 ) {
     private val whisperHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .writeTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    fun preconnect(customBaseUrl: String = "") {
+        scope.launch(Dispatchers.IO) {
+            val baseUrl = SecretSanitizer.validateHttpsBaseUrl(customBaseUrl) ?: DEFAULT_GROQ_BASE_URL
+            runCatching {
+                val req = Request.Builder().url("$baseUrl/models").head().build()
+                whisperHttpClient.newCall(req).execute().close()
+            }
+        }
+    }
 
     private var activeJob: Job? = null
     private val cancelled = AtomicBoolean(false)
@@ -64,7 +76,9 @@ class FastWhisperRecognizer(
         cancel()
         cancelled.set(false)
 
-        val keys = groqKeysCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val keys = SecretSanitizer.sanitizeCommaSeparatedKeys(groqKeysCsv)
+            .split(",")
+            .filter { it.isNotEmpty() }
         if (keys.isEmpty()) {
             onFallbackToDeviceStt("No voice keys configured")
             return
@@ -312,12 +326,12 @@ class FastWhisperRecognizer(
 
         for (apiKey in keys) {
             if (cancelled.get()) return null
-            val request = Request.Builder()
-                .url(endpoint)
-                .header("Authorization", "Bearer $apiKey")
-                .post(body)
-                .build()
             try {
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .header("Authorization", "Bearer $apiKey")
+                    .post(body)
+                    .build()
                 whisperHttpClient.newCall(request).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
@@ -354,11 +368,11 @@ class FastWhisperRecognizer(
         private const val WHISPER_MODEL_ID = "whisper-large-v3-turbo"
         private const val SAMPLE_RATE_HZ = 16_000
         private const val FRAME_SAMPLES = 512 // 32ms per frame at 16kHz
-        private const val PRE_ROLL_FRAMES = 8 // ~256ms leading speech context
-        private const val TRAILING_SILENCE_STOP_MS = 420L
-        private const val MIN_SPEECH_DURATION_MS = 240L
+        private const val PRE_ROLL_FRAMES = 6 // ~192ms leading speech context
+        private const val TRAILING_SILENCE_STOP_MS = 290L
+        private const val MIN_SPEECH_DURATION_MS = 180L
         private const val IDLE_NO_SPEECH_TIMEOUT_MS = 5_500L
         private const val MAX_UTTERANCE_MS = 12_000L
-        private const val MIN_VALID_PCM_BYTES = (SAMPLE_RATE_HZ * 2 * 220) / 1000
+        private const val MIN_VALID_PCM_BYTES = (SAMPLE_RATE_HZ * 2 * 160) / 1000
     }
 }

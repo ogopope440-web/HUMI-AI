@@ -87,6 +87,8 @@ object ApiModelUpdater {
                 "robotics" !in id &&
                 "computer-use" !in id &&
                 "deep-research" !in id &&
+                "native-audio" !in id &&
+                "live" !in id &&
                 "gemma" !in id
         }.ifEmpty { models }
 
@@ -110,16 +112,21 @@ object ApiModelUpdater {
     fun pickLatestGroqModel(models: List<ApiModelOption>): String {
         val chatModels = models.filter { opt ->
             val id = opt.id.lowercase()
-            "guard" !in id && "whisper" !in id && "tts" !in id && "safeguard" !in id
+            "guard" !in id &&
+                "whisper" !in id &&
+                "tts" !in id &&
+                "safeguard" !in id &&
+                "orpheus" !in id &&
+                "compound" !in id
         }.ifEmpty { models }
 
         return chatModels.maxByOrNull { opt ->
             val id = opt.id.lowercase()
             when {
-                "llama-4-maverick" in id -> 100
-                "llama-4-scout" in id -> 95
+                "llama-4-scout" in id -> 100
+                "llama-4-maverick" in id -> 95
                 "llama-4" in id -> 90
-                id == "llama-3.3-70b-versatile" -> 85
+                id == "llama-3.3-70b-versatile" -> 88
                 "qwen3" in id -> 80
                 "gpt-oss-120b" in id -> 76
                 "70b" in id -> 70
@@ -130,7 +137,7 @@ object ApiModelUpdater {
 
     suspend fun fetchGeminiModels(apiKey: String): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanKey = apiKey.trim()
+            val cleanKey = com.example.security.SecretSanitizer.sanitizeApiKey(apiKey)
             require(cleanKey.isNotEmpty()) { "Enter your Gemini API key first." }
             val req = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models")
@@ -153,7 +160,8 @@ object ApiModelUpdater {
         baseUrl: String = ""
     ): Result<List<ApiModelOption>> = withContext(Dispatchers.IO) {
         runCatching {
-            val keys = apiKeysCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            val cleanCsv = com.example.security.SecretSanitizer.sanitizeCommaSeparatedKeys(apiKeysCsv)
+            val keys = cleanCsv.split(",").filter { it.isNotEmpty() }
             require(keys.isNotEmpty()) { "Enter your Groq API key first." }
             val effectiveBase = if (baseUrl.isBlank()) {
                 "https://api.groq.com/openai/v1"

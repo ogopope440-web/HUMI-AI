@@ -190,14 +190,20 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         scope.launch {
             val current = settings.value
             if (brainRepo.isNetworkAvailable()) {
+                brainRepo.preconnectProviders(
+                    hasCustomGemini = current.customGeminiApiKey.isNotBlank(),
+                    hasGroq = current.groqApiKey.isNotBlank(),
+                    customBaseUrl = current.customOpenAiBaseUrl
+                )
+                voiceManager.preconnectVoice()
                 if (current.customGeminiApiKey.isNotBlank()) {
-                    refreshGeminiModelsInternal(current.customGeminiApiKey, autoSelectLatest = true)
+                    refreshGeminiModelsInternal(current.customGeminiApiKey, autoSelectLatest = false)
                 }
                 if (current.groqApiKey.isNotBlank()) {
                     refreshGroqModelsInternal(
                         current.groqApiKey,
                         baseUrl = current.customOpenAiBaseUrl,
-                        autoSelectLatest = true
+                        autoSelectLatest = false
                     )
                 }
             }
@@ -265,6 +271,15 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
         _isMicMuted.value = false
         voiceManager.clearError()
         HumuBackgroundVoiceService.start(appContext)
+        val current = settings.value
+        scope.launch {
+            brainRepo.preconnectProviders(
+                hasCustomGemini = current.customGeminiApiKey.isNotBlank(),
+                hasGroq = current.groqApiKey.isNotBlank(),
+                customBaseUrl = current.customOpenAiBaseUrl
+            )
+            voiceManager.preconnectVoice()
+        }
         if (!initialCommand.isNullOrBlank()) {
             sendUserMessage(initialCommand, fromVoice = true)
         } else {
@@ -461,7 +476,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 )
             )
             if (currentSettings.autoSpeakReplies || _isLiveCallActive.value) {
-                voiceManager.speak(reply, currentSettings.languageMode) {
+                voiceManager.speak(reply, currentSettings.languageMode, forLiveCall = _isLiveCallActive.value) {
                     scheduleAutoRelisten(turnGen)
                 }
             }
@@ -495,7 +510,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 )
             )
             if (current.autoSpeakReplies || _isLiveCallActive.value) {
-                voiceManager.speak(msg, current.languageMode) {
+                voiceManager.speak(msg, current.languageMode, forLiveCall = _isLiveCallActive.value) {
                     scheduleAutoRelisten(liveCallGeneration)
                 }
             }
@@ -738,8 +753,9 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 trimStorageIfNeeded(currentSettings.chatRetentionLimit)
                 _aiTurnState.value = AiTurnState.Idle
 
+                val inLiveCall = fromVoice || _isLiveCallActive.value
                 if (currentSettings.autoSpeakReplies || (fromVoice && _isLiveCallActive.value)) {
-                    voiceManager.speak(finalReply, currentSettings.languageMode) {
+                    voiceManager.speak(finalReply, currentSettings.languageMode, forLiveCall = inLiveCall) {
                         scheduleAutoRelisten(turnGen)
                     }
                 } else {
@@ -749,7 +765,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 _aiTurnState.value = AiTurnState.Idle
                 throw e
             } catch (e: Exception) {
-                val safeLog = SecretSanitizer.redactSecrets(e.message)
+                val safeLog = SecretSanitizer.redactSecrets(e.message ?: e::class.java.simpleName)
                 Log.e(TAG, "AI inference error: $safeLog")
                 val userErr = when (e) {
                     is AiProviderException -> e.toLocalizedUserMessage(useBn)
@@ -770,7 +786,7 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
                 )
                 trimStorageIfNeeded(currentSettings.chatRetentionLimit)
                 if (_isLiveCallActive.value && !_isMicMuted.value) {
-                    voiceManager.speak(userErr, currentSettings.languageMode) {
+                    voiceManager.speak(userErr, currentSettings.languageMode, forLiveCall = true) {
                         scheduleAutoRelisten(turnGen, delayMs = 250L)
                     }
                 }
@@ -970,17 +986,24 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     fun saveCustomGemini(apiKey: String, model: String) {
         scope.launch {
             val prev = settings.value
-            val cleanKey = apiKey.trim()
-            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
-                (cleanKey != prev.customGeminiApiKey.trim() || model.trim() == prev.customGeminiModel.trim())
+            val cleanKey = SecretSanitizer.sanitizeApiKey(apiKey)
             val cleanModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
             prefsRepo.updateCustomGeminiConfig(cleanKey, cleanModel)
             if (cleanKey.isNotBlank()) {
                 if (prev.brainEngine != BrainEngine.CUSTOM_GEMINI) {
                     prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                 }
-                _keyTestStatus.value = "Gemini connected ($cleanModel) — checking latest model..."
-                refreshGeminiModelsInternal(cleanKey, autoSelectLatest = shouldAutoConnectLatest)
+                _keyTestStatus.value = "Brain key saved ($cleanModel) — checking connection..."
+                val test = brainRepo.testCustomGeminiKey(cleanKey, cleanModel, timeoutSec = prev.requestTimeoutSec)
+                if (test.success && !test.workingModel.isNullOrBlank() && test.workingModel != cleanModel) {
+                    prefsRepo.updateCustomGeminiConfig(cleanKey, test.workingModel)
+                }
+                _providerTestResults.update { it + ("GEMINI" to test) }
+                _keyTestStatus.value = test.message
+                if (test.success) {
+                    refreshGeminiModelsInternal(cleanKey, autoSelectLatest = false)
+                    brainRepo.preconnectProviders(hasCustomGemini = true, hasGroq = prev.groqApiKey.isNotBlank(), customBaseUrl = prev.customOpenAiBaseUrl)
+                }
             } else {
                 _keyTestStatus.value = "Gemini key cleared; using built-in HUMU Cloud."
             }
@@ -990,21 +1013,25 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
     fun saveGroq(apiKey: String, model: String) {
         scope.launch {
             val prev = settings.value
-            val cleanKey = apiKey.trim()
-            val shouldAutoConnectLatest = cleanKey.isNotBlank() &&
-                (cleanKey != prev.groqApiKey.trim() || model.trim() == prev.groqModel.trim())
+            val cleanKey = SecretSanitizer.sanitizeCommaSeparatedKeys(apiKey)
             val cleanModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
             prefsRepo.updateGroqConfig(cleanKey, cleanModel)
             if (cleanKey.isNotBlank()) {
                 if (prev.brainEngine != BrainEngine.GROQ_FAST) {
                     prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                 }
-                _keyTestStatus.value = "Groq connected ($cleanModel) — syncing models..."
-                refreshGroqModelsInternal(
-                    cleanKey,
-                    baseUrl = prev.customOpenAiBaseUrl,
-                    autoSelectLatest = shouldAutoConnectLatest
-                )
+                _keyTestStatus.value = "Voice keys saved ($cleanModel) — checking connection..."
+                val test = brainRepo.testGroqKeys(cleanKey, cleanModel, baseUrl = prev.customOpenAiBaseUrl, timeoutSec = prev.requestTimeoutSec)
+                if (test.success && !test.workingModel.isNullOrBlank() && test.workingModel != cleanModel) {
+                    prefsRepo.updateGroqConfig(cleanKey, test.workingModel)
+                }
+                _providerTestResults.update { it + ("GROQ" to test) }
+                _keyTestStatus.value = test.message
+                if (test.success) {
+                    refreshGroqModelsInternal(cleanKey, baseUrl = prev.customOpenAiBaseUrl, autoSelectLatest = false)
+                    brainRepo.preconnectProviders(hasCustomGemini = prev.customGeminiApiKey.isNotBlank(), hasGroq = true, customBaseUrl = prev.customOpenAiBaseUrl)
+                    voiceManager.preconnectVoice()
+                }
             } else {
                 _keyTestStatus.value = "Groq key cleared."
             }
@@ -1354,19 +1381,24 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             else -> "GEMINI"
         }
         scope.launch {
-            val cleanKey = apiKey.trim()
+            val cleanKey = when (engine) {
+                BrainEngine.GROQ_FAST -> SecretSanitizer.sanitizeCommaSeparatedKeys(apiKey)
+                else -> SecretSanitizer.sanitizeApiKey(apiKey)
+            }
             val prev = settings.value
+            val initialModel = when (engine) {
+                BrainEngine.GROQ_FAST -> ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+                else -> ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
+            }
             when (engine) {
                 BrainEngine.GROQ_FAST -> {
-                    val cleanModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
-                    prefsRepo.updateGroqConfig(cleanKey, cleanModel)
+                    prefsRepo.updateGroqConfig(cleanKey, initialModel)
                     if (cleanKey.isNotBlank() && prev.brainEngine != BrainEngine.GROQ_FAST) {
                         prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                     }
                 }
                 else -> {
-                    val cleanModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
-                    prefsRepo.updateCustomGeminiConfig(cleanKey, cleanModel)
+                    prefsRepo.updateCustomGeminiConfig(cleanKey, initialModel)
                     if (cleanKey.isNotBlank() && prev.brainEngine != BrainEngine.CUSTOM_GEMINI) {
                         prefsRepo.updateBrainEngine(BrainEngine.AUTO_HYBRID)
                     }
@@ -1378,15 +1410,21 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
             val result = when (engine) {
                 BrainEngine.GROQ_FAST -> brainRepo.testGroqKeys(
                     cleanKey,
-                    ApiModelUpdater.migrateGroqModelIfDeprecated(model),
+                    initialModel,
                     baseUrl = current.customOpenAiBaseUrl,
                     timeoutSec = current.requestTimeoutSec
                 )
                 else -> brainRepo.testCustomGeminiKey(
                     cleanKey,
-                    ApiModelUpdater.migrateGeminiModelIfDeprecated(model),
+                    initialModel,
                     timeoutSec = current.requestTimeoutSec
                 )
+            }
+            if (result.success && !result.workingModel.isNullOrBlank()) {
+                when (engine) {
+                    BrainEngine.GROQ_FAST -> prefsRepo.updateGroqConfig(cleanKey, result.workingModel)
+                    else -> prefsRepo.updateCustomGeminiConfig(cleanKey, result.workingModel)
+                }
             }
             _providerTestResults.update { it + (providerKey to result) }
             _keyTestStatus.value = result.message
@@ -1394,12 +1432,15 @@ class HumuLiveAgentRuntime private constructor(private val appContext: Context) 
 
             if (result.success) {
                 when {
-                    engine == BrainEngine.GROQ_FAST -> refreshGroqModelsInternal(
-                        cleanKey,
-                        baseUrl = current.customOpenAiBaseUrl,
-                        autoSelectLatest = true
-                    )
-                    cleanKey.isNotBlank() -> refreshGeminiModelsInternal(cleanKey, autoSelectLatest = true)
+                    engine == BrainEngine.GROQ_FAST -> {
+                        refreshGroqModelsInternal(cleanKey, baseUrl = current.customOpenAiBaseUrl, autoSelectLatest = false)
+                        brainRepo.preconnectProviders(hasCustomGemini = current.customGeminiApiKey.isNotBlank(), hasGroq = true, customBaseUrl = current.customOpenAiBaseUrl)
+                        voiceManager.preconnectVoice()
+                    }
+                    cleanKey.isNotBlank() -> {
+                        refreshGeminiModelsInternal(cleanKey, autoSelectLatest = false)
+                        brainRepo.preconnectProviders(hasCustomGemini = true, hasGroq = current.groqApiKey.isNotBlank(), customBaseUrl = current.customOpenAiBaseUrl)
+                    }
                 }
             }
         }

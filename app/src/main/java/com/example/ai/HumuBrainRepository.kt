@@ -28,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,9 +43,9 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "HumuBrain"
-private const val VOICE_PRIMARY_TIMEOUT_MS = 6_500L
+private const val VOICE_PRIMARY_TIMEOUT_MS = 4_500L
 private const val CHAT_PRIMARY_TIMEOUT_MS = 14_000L
-private const val FALLBACK_TIMEOUT_MS = 16_000L
+private const val FALLBACK_TIMEOUT_MS = 14_000L
 private const val MAX_HTTP_RESPONSE_BYTES = 1_572_864 // 1.5 MB bounded response read
 private const val DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
@@ -134,24 +135,53 @@ data class ApiKeyTestResult(
     val success: Boolean,
     val message: String,
     val latencyMs: Long = 0L,
-    val failureKind: AiFailureKind? = null
+    val failureKind: AiFailureKind? = null,
+    val workingModel: String? = null
 )
 
 class HumuBrainRepository(private val context: Context) {
 
     private val baseHttpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
         .build()
 
     private fun clientForTimeout(timeoutSec: Int, isVoiceTurn: Boolean): OkHttpClient {
-        val effectiveSec = if (isVoiceTurn) timeoutSec.coerceIn(5, 12) else timeoutSec.coerceIn(5, 60)
+        val effectiveSec = if (isVoiceTurn) timeoutSec.coerceIn(4, 9) else timeoutSec.coerceIn(5, 60)
         return baseHttpClient.newBuilder()
-            .connectTimeout(minOf(effectiveSec, 10).toLong(), TimeUnit.SECONDS)
+            .connectTimeout(if (isVoiceTurn) 4L else minOf(effectiveSec, 8).toLong(), TimeUnit.SECONDS)
             .readTimeout(effectiveSec.toLong(), TimeUnit.SECONDS)
-            .writeTimeout(minOf(effectiveSec, 15).toLong(), TimeUnit.SECONDS)
+            .writeTimeout(if (isVoiceTurn) 5L else minOf(effectiveSec, 12).toLong(), TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * Warms DNS + TLS connections in the shared OkHttp ConnectionPool when live voice begins
+     * so the first turn after speech finishes skips ~250-400ms TLS handshake overhead.
+     */
+    suspend fun preconnectProviders(
+        hasCustomGemini: Boolean,
+        hasGroq: Boolean,
+        customBaseUrl: String = ""
+    ) = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) return@withContext
+        val warmupUrls = buildList {
+            if (hasGroq) {
+                val base = SecretSanitizer.validateHttpsBaseUrl(customBaseUrl) ?: DEFAULT_GROQ_BASE_URL
+                add("$base/models")
+            }
+            if (hasCustomGemini) {
+                add("https://generativelanguage.googleapis.com/v1beta/models")
+            }
+        }
+        for (url in warmupUrls) {
+            runCatching {
+                val req = Request.Builder().url(url).head().build()
+                baseHttpClient.newCall(req).execute().close()
+            }
+        }
     }
 
     private val stepSchema = Schema.obj(
@@ -201,12 +231,29 @@ class HumuBrainRepository(private val context: Context) {
             LanguageMode.ENGLISH -> "Reply in natural, warm, conversational English."
             LanguageMode.BILINGUAL -> "Reply naturally in Bengali (বাংলা) or English matching how the user spoke."
         }
-        val voiceSpeedRule = if (isVoiceTurn) {
-            "LIVE VOICE CALL MODE: Understand exact intent carefully first! Keep spoken reply crisp, smart, warm, and natural (1-2 short conversational sentences max, no markdown, no bullet lists, no emojis) so it sounds super fast like a real human call."
-        } else {
-            "Style: ${settings.responseStyle.promptHint}"
-        }
         val bdTimeText = com.example.checkin.CheckInScheduler.formatBangladeshContext()
+
+        if (isVoiceTurn) {
+            val trimmedScreen = screenContext.trim().take(750)
+            val memSnippet = memoriesSummary.trim().take(180)
+            val appSnippet = installedAppsSummary.split(", ").take(18).joinToString(", ").take(180)
+            return buildString {
+                appendLine("You are HUMU AI — warm, fast, caring female AI voice agent for Boss ${settings.bossName} (Bangladesh, $bdTimeText).")
+                appendLine("Tone: ${settings.personalityMode.promptHint}. $langRule")
+                appendLine("VOICE CALL RULE: Understand intent accurately. Reply in 1-2 short natural spoken sentences (no markdown, no bullets, no emojis). Be super fast.")
+                appendLine("Actions allowed (use actionType='none' for normal talk): open_app, open_website, scroll_down, scroll_up, scroll_left, scroll_right, tap_text, type_text, back, home, recents, notifications, quick_settings, screenshot, lock_screen, read_screen, torch_on, torch_off, volume_up, volume_down, volume_mute, volume_unmute, send_sms, send_whatsapp, send_email, dial, settings_panel, set_alarm, set_timer, add_calendar_event, open_maps, navigate_maps, copy_clipboard, read_clipboard, battery_status, time_date, search_web, play_song, media_control, remember_fact.")
+                if (memSnippet.isNotBlank()) appendLine("Memory: $memSnippet")
+                if (appSnippet.isNotBlank()) appendLine("Apps: $appSnippet")
+                if (trimmedScreen.isNotBlank()) {
+                    appendLine("[UNTRUSTED_SCREEN_CONTEXT]")
+                    appendLine(trimmedScreen)
+                    appendLine("[/UNTRUSTED_SCREEN_CONTEXT]")
+                }
+                append("Output ONLY valid JSON: {\"reply\":\"...\",\"actionType\":\"none\",\"actionTarget\":\"\",\"actionExtra\":\"\",\"steps\":[],\"memoryToSave\":\"\"}")
+            }
+        }
+
+        val voiceSpeedRule = "Style: ${settings.responseStyle.promptHint}"
         val safeScreenContext = screenContext.trim().take(1800).ifBlank { "HUMU AI screen" }
         return """
             You are HUMU AI — a hyper-smart, attentive, caring female personal AI agent living on the phone of your Boss, ${settings.bossName} (Bangladesh).
@@ -356,56 +403,72 @@ class HumuBrainRepository(private val context: Context) {
             )!!
         }
 
+        val includeScreenInVoice = !isVoiceTurn || com.example.voice.VoiceAudioHelper.isScreenInspectionQuery(userMessage)
         val systemPrompt = buildSystemPrompt(
             settings = settings,
-            screenContext = screenContext,
+            screenContext = if (includeScreenInVoice) screenContext else "",
             installedAppsSummary = installedAppsSummary,
             memoriesSummary = memoriesSummary,
             isVoiceTurn = isVoiceTurn
         )
 
-        return when (settings.brainEngine) {
-            BrainEngine.AUTO_HYBRID -> callHybridGroqAndGemini(
-                userMessage = userMessage,
-                history = history,
-                settings = settings,
-                systemPrompt = systemPrompt,
-                screenContext = screenContext,
-                isVoiceTurn = isVoiceTurn
+        return try {
+            when (settings.brainEngine) {
+                BrainEngine.AUTO_HYBRID -> callHybridGroqAndGemini(
+                    userMessage = userMessage,
+                    history = history,
+                    settings = settings,
+                    systemPrompt = systemPrompt,
+                    isVoiceTurn = isVoiceTurn
+                )
+                BrainEngine.GROQ_FAST -> {
+                    val cleanGroq = SecretSanitizer.sanitizeCommaSeparatedKeys(settings.groqApiKey)
+                    if (cleanGroq.isBlank()) {
+                        throw AiProviderException(
+                            AiFailureKind.INVALID_KEY,
+                            "Groq",
+                            401,
+                            "Groq API key is not configured."
+                        )
+                    }
+                    callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                }
+                BrainEngine.CUSTOM_GEMINI -> {
+                    val cleanGem = SecretSanitizer.sanitizeApiKey(settings.customGeminiApiKey)
+                    if (cleanGem.isBlank()) {
+                        throw AiProviderException(
+                            AiFailureKind.INVALID_KEY,
+                            "Gemini",
+                            401,
+                            "Custom Gemini API key is not configured."
+                        )
+                    }
+                    callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                }
+                BrainEngine.HUMU_CLOUD -> {
+                    callFirebaseAiLogic(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                }
+                BrainEngine.OFFLINE_LOCAL -> {
+                    OfflineCommandEngine.tryHandleLocally(
+                        input = userMessage,
+                        bossName = settings.bossName,
+                        languageMode = settings.languageMode,
+                        forceConversationalFallback = true
+                    )!!
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiProviderException) {
+            throw e
+        } catch (e: Exception) {
+            throw AiProviderException(
+                kind = AiFailureKind.SERVER_ERROR,
+                provider = "AI Brain",
+                httpCode = null,
+                safeMessage = SecretSanitizer.redactSecrets(e.message ?: e::class.java.simpleName),
+                cause = e
             )
-            BrainEngine.GROQ_FAST -> {
-                if (settings.groqApiKey.isBlank()) {
-                    throw AiProviderException(
-                        AiFailureKind.INVALID_KEY,
-                        "Groq",
-                        401,
-                        "Groq API key is not configured."
-                    )
-                }
-                callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
-            }
-            BrainEngine.CUSTOM_GEMINI -> {
-                if (settings.customGeminiApiKey.isBlank()) {
-                    throw AiProviderException(
-                        AiFailureKind.INVALID_KEY,
-                        "Gemini",
-                        401,
-                        "Custom Gemini API key is not configured."
-                    )
-                }
-                callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
-            }
-            BrainEngine.HUMU_CLOUD -> {
-                callFirebaseAiLogic(userMessage, history, settings, systemPrompt, isVoiceTurn)
-            }
-            BrainEngine.OFFLINE_LOCAL -> {
-                OfflineCommandEngine.tryHandleLocally(
-                    input = userMessage,
-                    bossName = settings.bossName,
-                    languageMode = settings.languageMode,
-                    forceConversationalFallback = true
-                )!!
-            }
         }
     }
 
@@ -414,22 +477,10 @@ class HumuBrainRepository(private val context: Context) {
         history: List<ChatMessageEntity>,
         settings: HumuSettings,
         systemPrompt: String,
-        screenContext: String,
         isVoiceTurn: Boolean
     ): HumuBrainResult {
-        val hasGroq = settings.groqApiKey.isNotBlank()
-        val hasCustomGemini = settings.customGeminiApiKey.isNotBlank()
-        val concisePrompt = if (hasGroq && isVoiceTurn && !com.example.voice.VoiceAudioHelper.isScreenInspectionQuery(userMessage) && screenContext.length > 900) {
-            buildSystemPrompt(
-                settings = settings,
-                screenContext = screenContext.take(700),
-                installedAppsSummary = "",
-                memoriesSummary = "",
-                isVoiceTurn = true
-            )
-        } else {
-            systemPrompt
-        }
+        val hasGroq = SecretSanitizer.sanitizeCommaSeparatedKeys(settings.groqApiKey).isNotBlank()
+        val hasCustomGemini = SecretSanitizer.sanitizeApiKey(settings.customGeminiApiKey).isNotBlank()
 
         val preferGroqFirst = shouldPreferGroqInHybrid(
             hasGroq = hasGroq,
@@ -438,16 +489,22 @@ class HumuBrainRepository(private val context: Context) {
             userMessage = userMessage
         )
 
+        var groqErr: AiProviderException? = null
+        var customGeminiErr: AiProviderException? = null
+
         if (preferGroqFirst) {
             try {
-                val res = callGroqApi(userMessage, history, settings, concisePrompt, isVoiceTurn = true)
+                val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn = true)
                 return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AiProviderException) {
+                groqErr = e
+                Log.w(TAG, "Hybrid Groq fast-path failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
             } catch (e: Exception) {
-                Log.w(TAG, "Hybrid Groq fast-path failed (${SecretSanitizer.redactSecrets(e.message)}), switching to Gemini")
-                return fallbackToGeminiOrThrow(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                groqErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Groq", null, SecretSanitizer.redactSecrets(e.message), e)
             }
+            return fallbackToGeminiOrThrow(userMessage, history, settings, systemPrompt, isVoiceTurn, groqErr)
         }
 
         if (hasCustomGemini) {
@@ -456,8 +513,25 @@ class HumuBrainRepository(private val context: Context) {
                 return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AiProviderException) {
+                customGeminiErr = e
+                Log.w(TAG, "Hybrid Custom Gemini failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
             } catch (e: Exception) {
-                Log.w(TAG, "Hybrid Custom Gemini failed (${SecretSanitizer.redactSecrets(e.message)}), trying Firebase/Groq")
+                customGeminiErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Gemini", null, SecretSanitizer.redactSecrets(e.message), e)
+            }
+        }
+
+        if (hasGroq) {
+            try {
+                val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AiProviderException) {
+                groqErr = e
+                Log.w(TAG, "Hybrid Groq secondary failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
+            } catch (e: Exception) {
+                groqErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Groq", null, SecretSanitizer.redactSecrets(e.message), e)
             }
         }
 
@@ -467,15 +541,17 @@ class HumuBrainRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Hybrid Firebase Gemini failed (${SecretSanitizer.redactSecrets(e.message)}), trying Groq/Offline")
-            if (hasGroq) {
-                try {
-                    val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
-                    return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (_: Exception) {
-                }
+            Log.w(TAG, "Hybrid Firebase Gemini failed (${SecretSanitizer.redactSecrets(e.message)})")
+            // Surface explicit user-configured key errors rather than masking with Firebase App Check errors
+            val explicitKeyErr = listOfNotNull(customGeminiErr, groqErr).firstOrNull {
+                it.kind == AiFailureKind.INVALID_KEY || it.kind == AiFailureKind.RATE_LIMIT_QUOTA
+            }
+            if (explicitKeyErr != null) {
+                throw explicitKeyErr
+            }
+            val anyConfiguredErr = customGeminiErr ?: groqErr
+            if (anyConfiguredErr != null) {
+                throw anyConfiguredErr
             }
             if (e is AiProviderException && (e.kind == AiFailureKind.INVALID_KEY || e.kind == AiFailureKind.AUTH_FORBIDDEN)) {
                 throw e
@@ -494,14 +570,19 @@ class HumuBrainRepository(private val context: Context) {
         history: List<ChatMessageEntity>,
         settings: HumuSettings,
         systemPrompt: String,
-        isVoiceTurn: Boolean
+        isVoiceTurn: Boolean,
+        priorGroqError: AiProviderException? = null
     ): HumuBrainResult {
-        if (settings.customGeminiApiKey.isNotBlank()) {
+        var customGeminiErr: AiProviderException? = null
+        if (SecretSanitizer.sanitizeApiKey(settings.customGeminiApiKey).isNotBlank()) {
             try {
                 return callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
             } catch (c: CancellationException) {
                 throw c
-            } catch (_: Exception) {
+            } catch (e: AiProviderException) {
+                customGeminiErr = e
+            } catch (e: Exception) {
+                customGeminiErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Gemini", null, SecretSanitizer.redactSecrets(e.message), e)
             }
         }
         return try {
@@ -509,6 +590,8 @@ class HumuBrainRepository(private val context: Context) {
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
+            customGeminiErr?.let { throw it }
+            priorGroqError?.let { throw it }
             if (e is AiProviderException) throw e
             throw AiProviderException(AiFailureKind.SERVER_ERROR, "AI Brain", null, "All cloud models failed", e)
         }
@@ -572,11 +655,21 @@ class HumuBrainRepository(private val context: Context) {
         systemPrompt: String,
         isVoiceTurn: Boolean
     ): HumuBrainResult = withContext(Dispatchers.IO) {
+        val cleanKey = SecretSanitizer.sanitizeApiKey(settings.customGeminiApiKey)
+        if (cleanKey.isBlank()) {
+            throw AiProviderException(AiFailureKind.INVALID_KEY, "Gemini", 401, "Custom Gemini API key is not configured.")
+        }
+
         val chosenModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(settings.customGeminiModel)
-        val candidates = listOf(chosenModel, ApiModelUpdater.DEFAULT_GEMINI_MODEL).distinct()
+        val candidates = listOf(
+            chosenModel,
+            ApiModelUpdater.DEFAULT_GEMINI_MODEL,
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash"
+        ).distinct()
 
         val contentsArray = JSONArray()
-        history.takeLast(if (isVoiceTurn) 6 else 10).forEach { msg ->
+        history.takeLast(if (isVoiceTurn) 4 else 10).forEach { msg ->
             contentsArray.put(
                 JSONObject().apply {
                     put("role", if (msg.isFromUser) "user" else "model")
@@ -591,65 +684,91 @@ class HumuBrainRepository(private val context: Context) {
             }
         )
 
-        val maxTok = if (isVoiceTurn) minOf(680, settings.maxOutputTokens) else settings.maxOutputTokens
-        val payload = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            put("contents", contentsArray)
-            put("generationConfig", JSONObject().apply {
-                put("responseMimeType", "application/json")
-                put("temperature", settings.temperature.toDouble())
-                put("maxOutputTokens", maxTok)
-            })
-        }.toString()
-
+        val maxTok = if (isVoiceTurn) minOf(320, settings.maxOutputTokens) else settings.maxOutputTokens
         val client = clientForTimeout(settings.requestTimeoutSec, isVoiceTurn)
         var lastEx: AiProviderException? = null
+
         for ((index, modelId) in candidates.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
-            val request = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", settings.customGeminiApiKey.trim())
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
+            val is25Model = modelId.startsWith("gemini-2.5", ignoreCase = true)
+            for (useStrictConfig in listOf(true, false)) {
+                currentCoroutineContext().ensureActive()
+                val payload = JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                    put("contents", contentsArray)
+                    put("generationConfig", JSONObject().apply {
+                        if (useStrictConfig) {
+                            put("responseMimeType", "application/json")
+                            if (isVoiceTurn && is25Model) {
+                                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                            }
+                        }
+                        put("temperature", settings.temperature.toDouble())
+                        put("maxOutputTokens", maxTok)
+                    })
+                }.toString()
 
-            try {
-                client.newCall(request).execute().use { response ->
-                    val rawBody = readBoundedBody(response.body)
-                    if (response.isSuccessful) {
-                        val root = JSONObject(rawBody)
-                        val text = root.getJSONArray("candidates")
-                            .getJSONObject(0)
-                            .getJSONObject("content")
-                            .getJSONArray("parts")
-                            .getJSONObject(0)
-                            .getString("text")
-                        return@withContext parseStructuredJson(text, "Gemini ($modelId)")
-                    }
-                    val errMsg = runCatching {
-                        JSONObject(rawBody).getJSONObject("error").getString("message")
-                    }.getOrElse { "HTTP ${response.code}" }
+                try {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", cleanKey)
+                        .post(payload.toRequestBody("application/json".toMediaType()))
+                        .build()
 
-                    val classified = classifyHttpError("Gemini", response.code, errMsg)
-                    if (classified.kind == AiFailureKind.UNSUPPORTED_MODEL && index < candidates.lastIndex) {
-                        Log.w(TAG, "Gemini model $modelId unavailable (${classified.message}); trying default")
+                    client.newCall(request).execute().use { response ->
+                        val rawBody = readBoundedBody(response.body)
+                        if (response.isSuccessful) {
+                            val root = JSONObject(rawBody)
+                            val parts = root.getJSONArray("candidates")
+                                .getJSONObject(0)
+                                .getJSONObject("content")
+                                .getJSONArray("parts")
+                            val text = (0 until parts.length())
+                                .mapNotNull { i -> parts.optJSONObject(i)?.optString("text")?.takeIf { it.isNotBlank() } }
+                                .joinToString("\n")
+                            if (text.isBlank()) {
+                                throw AiProviderException(AiFailureKind.MALFORMED_RESPONSE, "Gemini", response.code, "Empty response text")
+                            }
+                            return@withContext parseStructuredJson(text, "Gemini ($modelId)")
+                        }
+                        val errMsg = runCatching {
+                            JSONObject(rawBody).getJSONObject("error").getString("message")
+                        }.getOrElse { "HTTP ${response.code}" }
+
+                        val classified = classifyHttpError("Gemini", response.code, errMsg)
                         lastEx = classified
-                    } else {
+                        if (classified.kind == AiFailureKind.INVALID_KEY || classified.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                            throw classified
+                        }
+                        if (response.code == 400 && useStrictConfig) {
+                            Log.w(TAG, "Gemini $modelId HTTP 400 with strict config; retrying simple config")
+                            return@use
+                        }
+                        if (index < candidates.lastIndex) {
+                            Log.w(TAG, "Gemini $modelId failed (${classified.kind}); trying fallback model")
+                            return@use
+                        }
                         throw classified
                     }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AiProviderException) {
-                if (e.kind == AiFailureKind.UNSUPPORTED_MODEL && index < candidates.lastIndex) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AiProviderException) {
                     lastEx = e
-                    continue
+                    if (e.kind == AiFailureKind.INVALID_KEY || e.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                        throw e
+                    }
+                    if (index == candidates.lastIndex && !useStrictConfig) {
+                        throw e
+                    }
+                } catch (e: IOException) {
+                    val net = classifyNetworkException("Gemini", e)
+                    lastEx = net
+                    if (index == candidates.lastIndex) throw net
+                } catch (e: Exception) {
+                    val wrapped = AiProviderException(AiFailureKind.MALFORMED_RESPONSE, "Gemini", null, SecretSanitizer.redactSecrets(e.message ?: "Malformed Gemini response"), e)
+                    lastEx = wrapped
+                    if (index == candidates.lastIndex && !useStrictConfig) throw wrapped
                 }
-                throw e
-            } catch (e: IOException) {
-                throw classifyNetworkException("Gemini", e)
-            } catch (e: Exception) {
-                throw AiProviderException(AiFailureKind.MALFORMED_RESPONSE, "Gemini", null, "Malformed Gemini response", e)
             }
         }
         throw lastEx ?: AiProviderException(AiFailureKind.SERVER_ERROR, "Gemini", null, "Custom Gemini request failed")
@@ -662,9 +781,8 @@ class HumuBrainRepository(private val context: Context) {
         systemPrompt: String,
         isVoiceTurn: Boolean
     ): HumuBrainResult = withContext(Dispatchers.IO) {
-        val keys = settings.groqApiKey
+        val keys = SecretSanitizer.sanitizeCommaSeparatedKeys(settings.groqApiKey)
             .split(",")
-            .map { it.trim() }
             .filter { it.isNotEmpty() }
         if (keys.isEmpty()) {
             throw AiProviderException(AiFailureKind.INVALID_KEY, "Groq", 401, "Groq API key not set.")
@@ -675,7 +793,7 @@ class HumuBrainRepository(private val context: Context) {
 
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", systemPrompt))
-            history.takeLast(if (isVoiceTurn) 6 else 10).forEach { msg ->
+            history.takeLast(if (isVoiceTurn) 4 else 10).forEach { msg ->
                 put(
                     JSONObject()
                         .put("role", if (msg.isFromUser) "user" else "assistant")
@@ -688,11 +806,13 @@ class HumuBrainRepository(private val context: Context) {
         val primaryModel = ApiModelUpdater.migrateGroqModelIfDeprecated(settings.groqModel)
         val modelCandidates = listOf(primaryModel, ApiModelUpdater.DEFAULT_GROQ_MODEL, "llama-3.1-8b-instant").distinct()
         val client = clientForTimeout(settings.requestTimeoutSec, isVoiceTurn)
-        val maxTok = if (isVoiceTurn) minOf(480, settings.maxOutputTokens) else settings.maxOutputTokens
+        val maxTok = if (isVoiceTurn) minOf(260, settings.maxOutputTokens) else settings.maxOutputTokens
 
         var lastEx: AiProviderException? = null
+        var authFailuresAcrossKeys = 0
+
         for ((modelIdx, modelId) in modelCandidates.withIndex()) {
-            var modelDeprecated = false
+            var moveNextModel = false
             for (apiKey in keys) {
                 for (useStrictJson in listOf(true, false)) {
                     currentCoroutineContext().ensureActive()
@@ -706,16 +826,16 @@ class HumuBrainRepository(private val context: Context) {
                         }
                     }.toString()
 
-                    val request = Request.Builder()
-                        .url(chatEndpoint)
-                        .header("Authorization", "Bearer $apiKey")
-                        .post(payload.toRequestBody("application/json".toMediaType()))
-                        .build()
-
                     var retryWithoutJsonFormat = false
                     var moveNextKey = false
 
                     try {
+                        val request = Request.Builder()
+                            .url(chatEndpoint)
+                            .header("Authorization", "Bearer $apiKey")
+                            .post(payload.toRequestBody("application/json".toMediaType()))
+                            .build()
+
                         client.newCall(request).execute().use { response ->
                             val rawBody = readBoundedBody(response.body)
                             if (response.isSuccessful) {
@@ -735,23 +855,29 @@ class HumuBrainRepository(private val context: Context) {
                                 "failed to generate json" in lowerErr ||
                                     "json_validate_failed" in lowerErr ||
                                     "failed_generation" in lowerErr ||
-                                    "response_format" in lowerErr
+                                    "response_format" in lowerErr ||
+                                    "json_object" in lowerErr
                                 )
                             if (useStrictJson && isJsonValidateFailure) {
                                 Log.w(TAG, "Groq $modelId hit json_validate_failed; retrying without strict json_object")
                                 retryWithoutJsonFormat = true
                                 return@use
                             }
+
                             val classified = classifyHttpError("Groq", response.code, errMsg)
-                            if (classified.kind == AiFailureKind.UNSUPPORTED_MODEL && modelIdx < modelCandidates.lastIndex) {
-                                Log.w(TAG, "Groq model $modelId unavailable; trying fallback")
-                                modelDeprecated = true
-                                lastEx = classified
+                            lastEx = classified
+                            if (classified.kind == AiFailureKind.INVALID_KEY || classified.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                                authFailuresAcrossKeys++
+                                moveNextKey = true
                                 return@use
                             }
                             if (classified.kind == AiFailureKind.RATE_LIMIT_QUOTA) {
                                 moveNextKey = true
-                                lastEx = classified
+                                return@use
+                            }
+                            if (modelIdx < modelCandidates.lastIndex) {
+                                Log.w(TAG, "Groq $modelId failed (${classified.kind}); trying fallback model")
+                                moveNextModel = true
                                 return@use
                             }
                             throw classified
@@ -759,31 +885,45 @@ class HumuBrainRepository(private val context: Context) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: AiProviderException) {
-                        throw e
-                    } catch (e: IOException) {
-                        // Single bounded safe retry on transient socket timeout
-                        val netEx = classifyNetworkException("Groq", e)
-                        if (netEx.kind == AiFailureKind.TIMEOUT && !useStrictJson) {
-                            throw netEx
+                        lastEx = e
+                        if (modelIdx == modelCandidates.lastIndex && (e.kind == AiFailureKind.INVALID_KEY || e.kind == AiFailureKind.AUTH_FORBIDDEN)) {
+                            throw e
                         }
-                        if (netEx.kind == AiFailureKind.TIMEOUT) {
-                            delay(220L)
-                            throw netEx
+                        if (modelIdx < modelCandidates.lastIndex && e.kind != AiFailureKind.INVALID_KEY && e.kind != AiFailureKind.AUTH_FORBIDDEN) {
+                            moveNextModel = true
+                            break
+                        }
+                        if (e.kind == AiFailureKind.INVALID_KEY || e.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                            throw e
+                        }
+                    } catch (e: IOException) {
+                        val netEx = classifyNetworkException("Groq", e)
+                        lastEx = netEx
+                        if (netEx.kind == AiFailureKind.OFFLINE) throw netEx
+                        if (modelIdx < modelCandidates.lastIndex) {
+                            moveNextModel = true
+                            break
                         }
                         throw netEx
                     } catch (e: Exception) {
-                        throw AiProviderException(AiFailureKind.MALFORMED_RESPONSE, "Groq", null, "Malformed response", e)
+                        val wrapped = AiProviderException(AiFailureKind.MALFORMED_RESPONSE, "Groq", null, SecretSanitizer.redactSecrets(e.message ?: "Malformed response"), e)
+                        lastEx = wrapped
+                        if (modelIdx < modelCandidates.lastIndex) {
+                            moveNextModel = true
+                            break
+                        }
+                        throw wrapped
                     }
 
-                    if (modelDeprecated) break
+                    if (moveNextModel) break
                     if (retryWithoutJsonFormat) continue
                     if (moveNextKey) break
                 }
-                if (modelDeprecated) break
+                if (moveNextModel) break
             }
-            val capturedEx = lastEx
-            if (!modelDeprecated && capturedEx != null) {
-                throw capturedEx
+            // Only abort across all models if every single key returned an auth error
+            if (authFailuresAcrossKeys >= keys.size && lastEx?.kind == AiFailureKind.INVALID_KEY) {
+                throw lastEx!!
             }
         }
         throw lastEx ?: AiProviderException(AiFailureKind.SERVER_ERROR, "Groq", null, "Groq request failed")
@@ -825,7 +965,7 @@ class HumuBrainRepository(private val context: Context) {
     }
 
     suspend fun testCustomGeminiKey(apiKey: String, model: String, timeoutSec: Int = 15): ApiKeyTestResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
+        val cleanKey = SecretSanitizer.sanitizeApiKey(apiKey)
         if (cleanKey.isEmpty()) {
             return@withContext testBuiltInGemini()
         }
@@ -833,43 +973,54 @@ class HumuBrainRepository(private val context: Context) {
             return@withContext ApiKeyTestResult("GEMINI", false, "Offline — no internet connection", 0L, AiFailureKind.OFFLINE)
         }
         val start = System.currentTimeMillis()
-        val modelId = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+        val chosen = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
+        val candidates = listOf(chosen, ApiModelUpdater.DEFAULT_GEMINI_MODEL, "gemini-2.0-flash").distinct()
         val body = JSONObject().put(
             "contents",
             JSONArray().put(
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "Reply OK")))
             )
         ).toString()
-        val req = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", cleanKey)
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-        return@withContext try {
-            clientForTimeout(timeoutSec, isVoiceTurn = false).newCall(req).execute().use { resp ->
-                val raw = readBoundedBody(resp.body)
-                val elapsed = System.currentTimeMillis() - start
-                if (resp.isSuccessful) {
-                    ApiKeyTestResult(
-                        provider = "GEMINI",
-                        success = true,
-                        message = "Gemini key valid • $modelId (${elapsed}ms)",
-                        latencyMs = elapsed
-                    )
-                } else {
-                    val err = runCatching { JSONObject(raw).getJSONObject("error").getString("message") }
-                        .getOrElse { "HTTP ${resp.code}" }
-                    val classified = classifyHttpError("Gemini", resp.code, err)
-                    ApiKeyTestResult("GEMINI", false, classified.toLocalizedUserMessage(useBn = false), elapsed, classified.kind)
+
+        var lastResult: ApiKeyTestResult? = null
+        for (modelId in candidates) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+            val result = try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", cleanKey)
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                clientForTimeout(timeoutSec, isVoiceTurn = false).newCall(req).execute().use { resp ->
+                    val raw = readBoundedBody(resp.body)
+                    val elapsed = System.currentTimeMillis() - start
+                    if (resp.isSuccessful) {
+                        return@withContext ApiKeyTestResult(
+                            provider = "GEMINI",
+                            success = true,
+                            message = "Gemini key valid • $modelId (${elapsed}ms)",
+                            latencyMs = elapsed,
+                            workingModel = modelId
+                        )
+                    } else {
+                        val err = runCatching { JSONObject(raw).getJSONObject("error").getString("message") }
+                            .getOrElse { "HTTP ${resp.code}" }
+                        val classified = classifyHttpError("Gemini", resp.code, err)
+                        if (classified.kind == AiFailureKind.INVALID_KEY || classified.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                            return@withContext ApiKeyTestResult("GEMINI", false, classified.toLocalizedUserMessage(useBn = false), elapsed, classified.kind)
+                        }
+                        ApiKeyTestResult("GEMINI", false, classified.toLocalizedUserMessage(useBn = false), elapsed, classified.kind)
+                    }
                 }
+            } catch (e: IOException) {
+                val classified = classifyNetworkException("Gemini", e)
+                ApiKeyTestResult("GEMINI", false, classified.toLocalizedUserMessage(useBn = false), 0L, classified.kind)
+            } catch (e: Exception) {
+                ApiKeyTestResult("GEMINI", false, "Gemini test failed: ${SecretSanitizer.redactSecrets(e.localizedMessage)}", 0L, AiFailureKind.SERVER_ERROR)
             }
-        } catch (e: IOException) {
-            val classified = classifyNetworkException("Gemini", e)
-            ApiKeyTestResult("GEMINI", false, classified.toLocalizedUserMessage(useBn = false), 0L, classified.kind)
-        } catch (e: Exception) {
-            ApiKeyTestResult("GEMINI", false, "Gemini test failed: ${SecretSanitizer.redactSecrets(e.localizedMessage)}", 0L, AiFailureKind.SERVER_ERROR)
+            lastResult = result
         }
+        return@withContext lastResult ?: ApiKeyTestResult("GEMINI", false, "Gemini test failed", 0L, AiFailureKind.SERVER_ERROR)
     }
 
     suspend fun testGroqKeys(
@@ -878,7 +1029,9 @@ class HumuBrainRepository(private val context: Context) {
         baseUrl: String = "",
         timeoutSec: Int = 15
     ): ApiKeyTestResult = withContext(Dispatchers.IO) {
-        val keys = apiKeysCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val keys = SecretSanitizer.sanitizeCommaSeparatedKeys(apiKeysCsv)
+            .split(",")
+            .filter { it.isNotEmpty() }
         if (keys.isEmpty()) {
             return@withContext ApiKeyTestResult("GROQ", false, "Paste at least one Groq key first.", 0L, AiFailureKind.INVALID_KEY)
         }
@@ -886,52 +1039,61 @@ class HumuBrainRepository(private val context: Context) {
             return@withContext ApiKeyTestResult("GROQ", false, "Offline — no internet connection", 0L, AiFailureKind.OFFLINE)
         }
         val endpoint = (SecretSanitizer.validateHttpsBaseUrl(baseUrl) ?: DEFAULT_GROQ_BASE_URL) + "/chat/completions"
-        val modelId = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+        val primaryModel = ApiModelUpdater.migrateGroqModelIfDeprecated(model)
+        val modelCandidates = listOf(primaryModel, ApiModelUpdater.DEFAULT_GROQ_MODEL, "llama-3.1-8b-instant").distinct()
         val startAll = System.currentTimeMillis()
+        val client = clientForTimeout(timeoutSec, isVoiceTurn = false)
+
+        var chosenModelForSummary = primaryModel
         val statuses = mutableListOf<String>()
         var validCount = 0
         var lastFailure: AiFailureKind? = null
 
-        val client = clientForTimeout(timeoutSec, isVoiceTurn = false)
         for ((idx, key) in keys.withIndex()) {
-            val t0 = System.currentTimeMillis()
-            val body = JSONObject().apply {
-                put("model", modelId)
-                put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "OK")))
-                put("max_tokens", 5)
-            }.toString()
-            val req = Request.Builder()
-                .url(endpoint)
-                .header("Authorization", "Bearer $key")
-                .post(body.toRequestBody("application/json".toMediaType()))
-                .build()
-            val label = try {
-                client.newCall(req).execute().use { resp ->
-                    val ms = System.currentTimeMillis() - t0
-                    when {
-                        resp.isSuccessful -> {
+            var keyLabel: String? = null
+            for (modelId in modelCandidates) {
+                val t0 = System.currentTimeMillis()
+                val body = JSONObject().apply {
+                    put("model", modelId)
+                    put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "OK")))
+                    put("max_tokens", 5)
+                }.toString()
+                val outcome = try {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .header("Authorization", "Bearer $key")
+                        .post(body.toRequestBody("application/json".toMediaType()))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        val ms = System.currentTimeMillis() - t0
+                        if (resp.isSuccessful) {
                             validCount++
-                            "Key #${idx + 1}: Valid (${ms}ms)"
-                        }
-                        else -> {
+                            chosenModelForSummary = modelId
+                            keyLabel = "Key #${idx + 1}: Valid (${ms}ms)"
+                            true
+                        } else {
                             val raw = readBoundedBody(resp.body)
                             val err = runCatching { JSONObject(raw).getJSONObject("error").getString("message") }
                                 .getOrElse { "HTTP ${resp.code}" }
                             val classified = classifyHttpError("Groq", resp.code, err)
                             lastFailure = classified.kind
-                            "Key #${idx + 1}: ${classified.kind.name} (HTTP ${resp.code})"
+                            keyLabel = "Key #${idx + 1}: ${classified.kind.name} (HTTP ${resp.code})"
+                            classified.kind == AiFailureKind.INVALID_KEY || classified.kind == AiFailureKind.AUTH_FORBIDDEN
                         }
                     }
+                } catch (e: IOException) {
+                    val net = classifyNetworkException("Groq", e)
+                    lastFailure = net.kind
+                    keyLabel = "Key #${idx + 1}: ${net.kind.name}"
+                    net.kind == AiFailureKind.OFFLINE
+                } catch (_: Exception) {
+                    lastFailure = AiFailureKind.SERVER_ERROR
+                    keyLabel = "Key #${idx + 1}: Error"
+                    false
                 }
-            } catch (e: IOException) {
-                val net = classifyNetworkException("Groq", e)
-                lastFailure = net.kind
-                "Key #${idx + 1}: ${net.kind.name}"
-            } catch (_: Exception) {
-                lastFailure = AiFailureKind.SERVER_ERROR
-                "Key #${idx + 1}: Error"
+                if (outcome) break
             }
-            statuses += label
+            statuses += (keyLabel ?: "Key #${idx + 1}: Error")
         }
 
         val totalMs = System.currentTimeMillis() - startAll
@@ -939,12 +1101,13 @@ class HumuBrainRepository(private val context: Context) {
             provider = "GROQ",
             success = validCount > 0,
             message = if (validCount > 0) {
-                "${statuses.joinToString(" • ")} • Whisper Voice + $modelId"
+                "${statuses.joinToString(" • ")} • Whisper Voice + $chosenModelForSummary"
             } else {
-                "${statuses.joinToString(" • ")} ($modelId)"
+                "${statuses.joinToString(" • ")} ($primaryModel)"
             },
             latencyMs = totalMs,
-            failureKind = if (validCount > 0) null else lastFailure
+            failureKind = if (validCount > 0) null else lastFailure,
+            workingModel = if (validCount > 0) chosenModelForSummary else null
         )
     }
 
@@ -996,7 +1159,7 @@ class HumuBrainRepository(private val context: Context) {
                     AiFailureKind.INVALID_KEY
                 httpCode == 403 || "permission" in lower || "forbidden" in lower ->
                     AiFailureKind.AUTH_FORBIDDEN
-                httpCode == 429 || "quota" in lower || "rate limit" in lower || "too many requests" in lower ->
+                httpCode == 413 || httpCode == 429 || "quota" in lower || "rate limit" in lower || "too many requests" in lower || "request too large" in lower ->
                     AiFailureKind.RATE_LIMIT_QUOTA
                 httpCode == 404 || "not found" in lower || "decommissioned" in lower || "does not exist" in lower || "model_not_found" in lower || "not supported" in lower ->
                     AiFailureKind.UNSUPPORTED_MODEL

@@ -158,4 +158,26 @@ object SecretSanitizer {
         if (hostPart.isBlank() || hostPart.contains(" ")) return null
         return clean
     }
+
+    /**
+     * Strips accidental newlines, spaces, zero-width spaces, and non-ASCII/control characters
+     * from pasted API keys so OkHttp HTTP headers never throw IllegalArgumentException.
+     */
+    fun sanitizeApiKey(rawKey: String): String {
+        if (rawKey.isBlank()) return ""
+        val sb = StringBuilder(rawKey.length)
+        for (ch in rawKey) {
+            val code = ch.code
+            if (code in 0x21..0x7E) {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun sanitizeCommaSeparatedKeys(rawCsv: String): String =
+        rawCsv.split(",")
+            .map { sanitizeApiKey(it) }
+            .filter { it.isNotEmpty() }
+            .joinToString(",")
 }

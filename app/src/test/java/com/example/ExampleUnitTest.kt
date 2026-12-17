@@ -509,4 +509,33 @@ class ExampleUnitTest {
       )
     )
   }
+
+  @Test
+  fun keySanitizerAndModelFilteringPreventHeaderAndSelectionBugs() {
+    val dirtySingle = "  AIzaSyTestKey_12345\n\r\t \u200B\u00A0 বাংলা  "
+    assertEquals("AIzaSyTestKey_12345", SecretSanitizer.sanitizeApiKey(dirtySingle))
+
+    val dirtyCsv = " gsk_keyOne111\n ,  gsk_keyTwo222\u200B ,   "
+    assertEquals("gsk_keyOne111,gsk_keyTwo222", SecretSanitizer.sanitizeCommaSeparatedKeys(dirtyCsv))
+
+    val e413 = HumuBrainRepository.classifyHttpError("Groq", 413, "Request too large")
+    assertEquals(AiFailureKind.RATE_LIMIT_QUOTA, e413.kind)
+
+    val filteredGemini = ApiModelUpdater.pickLatestGeminiModel(
+      listOf(
+        com.example.ai.ApiModelOption("gemini-2.5-flash-native-audio-preview", "Native Audio"),
+        com.example.ai.ApiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash")
+      )
+    )
+    assertEquals("gemini-2.5-flash", filteredGemini)
+
+    val filteredGroq = ApiModelUpdater.pickLatestGroqModel(
+      listOf(
+        com.example.ai.ApiModelOption("compound-beta", "Compound"),
+        com.example.ai.ApiModelOption("playai-tts-orpheus", "Orpheus"),
+        com.example.ai.ApiModelOption("llama-3.3-70b-versatile", "Llama 3.3 70B")
+      )
+    )
+    assertEquals("llama-3.3-70b-versatile", filteredGroq)
+  }
 }

@@ -22,9 +22,6 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -264,62 +261,6 @@ fun VoiceOrbScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
-
-                if (isSpeaking || isVoicePaused) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            onClick = { if (isVoicePaused) onResumeVoice() else onPauseVoice() },
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF1E224A),
-                            modifier = Modifier.testTag("orb_tts_pause_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isVoicePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (isVoicePaused) (if (useBn) "চালু করুন" else "Resume") else (if (useBn) "পজ" else "Pause"),
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = onStopVoice,
-                            shape = RoundedCornerShape(16.dp),
-                            color = Color(0xFF33203A),
-                            modifier = Modifier.testTag("orb_tts_stop_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFF8E8E),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (useBn) "থামান" else "Stop TTS",
-                                    color = Color(0xFFFFB4B4),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-                    }
-                }
 
                 if (pendingConfirmation != null) {
                     Surface(

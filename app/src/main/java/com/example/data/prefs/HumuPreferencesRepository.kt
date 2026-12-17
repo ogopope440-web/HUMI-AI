@@ -250,9 +250,9 @@ class HumuPreferencesRepository(
             personalityMode = PersonalityMode.fromStored(prefs[Keys.PERSONALITY]),
             responseStyle = prefs[Keys.RESPONSE_STYLE]?.let { runCatching { ResponseStyle.valueOf(it) }.getOrNull() }
                 ?: ResponseStyle.BALANCED,
-            customGeminiApiKey = secretProtector.unprotect(prefs[Keys.CUSTOM_GEMINI_KEY].orEmpty()),
+            customGeminiApiKey = SecretSanitizer.sanitizeApiKey(secretProtector.unprotect(prefs[Keys.CUSTOM_GEMINI_KEY].orEmpty())),
             customGeminiModel = ApiModelUpdater.migrateGeminiModelIfDeprecated(prefs[Keys.CUSTOM_GEMINI_MODEL] ?: ""),
-            groqApiKey = secretProtector.unprotect(prefs[Keys.GROQ_KEY].orEmpty()),
+            groqApiKey = SecretSanitizer.sanitizeCommaSeparatedKeys(secretProtector.unprotect(prefs[Keys.GROQ_KEY].orEmpty())),
             groqModel = ApiModelUpdater.migrateGroqModelIfDeprecated(prefs[Keys.GROQ_MODEL] ?: ""),
             customOpenAiBaseUrl = prefs[Keys.CUSTOM_BASE_URL].orEmpty(),
             requestTimeoutSec = (prefs[Keys.REQUEST_TIMEOUT_SEC] ?: 15).coerceIn(5, 60),
@@ -286,11 +286,11 @@ class HumuPreferencesRepository(
         context.dataStore.edit { prefs ->
             val rawGemini = prefs[Keys.CUSTOM_GEMINI_KEY].orEmpty()
             if (rawGemini.isNotBlank() && !AndroidKeystoreSecretProtector.isEncryptedPayload(rawGemini)) {
-                prefs[Keys.CUSTOM_GEMINI_KEY] = secretProtector.protect(rawGemini)
+                prefs[Keys.CUSTOM_GEMINI_KEY] = secretProtector.protect(SecretSanitizer.sanitizeApiKey(rawGemini))
             }
             val rawGroq = prefs[Keys.GROQ_KEY].orEmpty()
             if (rawGroq.isNotBlank() && !AndroidKeystoreSecretProtector.isEncryptedPayload(rawGroq)) {
-                prefs[Keys.GROQ_KEY] = secretProtector.protect(rawGroq)
+                prefs[Keys.GROQ_KEY] = secretProtector.protect(SecretSanitizer.sanitizeCommaSeparatedKeys(rawGroq))
             }
         }
     }
@@ -319,7 +319,7 @@ class HumuPreferencesRepository(
     }
 
     suspend fun updateCustomGeminiConfig(apiKey: String, model: String) {
-        val cleanKey = apiKey.trim()
+        val cleanKey = SecretSanitizer.sanitizeApiKey(apiKey)
         context.dataStore.edit {
             it[Keys.CUSTOM_GEMINI_KEY] = if (cleanKey.isEmpty()) "" else secretProtector.protect(cleanKey)
             it[Keys.CUSTOM_GEMINI_MODEL] = ApiModelUpdater.migrateGeminiModelIfDeprecated(model)
@@ -327,7 +327,7 @@ class HumuPreferencesRepository(
     }
 
     suspend fun updateGroqConfig(apiKey: String, model: String) {
-        val cleanKey = apiKey.trim()
+        val cleanKey = SecretSanitizer.sanitizeCommaSeparatedKeys(apiKey)
         context.dataStore.edit {
             it[Keys.GROQ_KEY] = if (cleanKey.isEmpty()) "" else secretProtector.protect(cleanKey)
             it[Keys.GROQ_MODEL] = ApiModelUpdater.migrateGroqModelIfDeprecated(model)

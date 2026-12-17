@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -71,6 +72,7 @@ class HumuVoiceManager(private val context: Context) {
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private val httpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
@@ -360,7 +362,7 @@ class HumuVoiceManager(private val context: Context) {
         currentLanguageMode = languageMode
         geminiVoiceName = geminiVoice.trim()
         val normalizedModel = geminiModel.trim().ifBlank { GeminiVoiceModel.GEMINI_AUTO.modelId }
-        val normalizedGeminiKey = customGeminiKey.trim()
+        val normalizedGeminiKey = SecretSanitizer.sanitizeApiKey(customGeminiKey)
         if (normalizedGeminiKey != customGeminiApiKey || normalizedModel != geminiVoiceModel) {
             cloudTtsCooldownUntilMs = 0L
             lastWorkingCloudTtsModel = null
@@ -368,7 +370,7 @@ class HumuVoiceManager(private val context: Context) {
         geminiVoiceModel = normalizedModel
         this.humanVoiceInChat = humanVoiceInChat
         customGeminiApiKey = normalizedGeminiKey
-        groqVoiceKeysCsv = groqKeysCsv.trim()
+        groqVoiceKeysCsv = SecretSanitizer.sanitizeCommaSeparatedKeys(groqKeysCsv)
         customOpenAiBaseUrl = customBaseUrl.trim()
         activeVoiceKey = ""
 
@@ -554,9 +556,16 @@ class HumuVoiceManager(private val context: Context) {
         }
     }
 
+    fun preconnectVoice() {
+        if (groqVoiceKeysCsv.isNotBlank()) {
+            fastWhisperRecognizer.preconnect(customOpenAiBaseUrl)
+        }
+    }
+
     fun speak(
         text: String,
         languageMode: LanguageMode = currentLanguageMode,
+        forLiveCall: Boolean = false,
         onCompleted: (() -> Unit)? = null
     ) {
         val clean = sanitizeForSpeech(text)
@@ -579,8 +588,14 @@ class HumuVoiceManager(private val context: Context) {
         _activeSpokenText.value = clean
         _isPaused.value = false
 
+        // In active Live Call with Auto voice model, stream Google Online Female Neural TTS
+        // immediately (< 120ms startup) instead of waiting 1.5-3s for non-streaming cloud audio synthesis.
+        val preferStreamingFemaleForLive = forLiveCall &&
+            (geminiVoiceModel.isBlank() || geminiVoiceModel == GeminiVoiceModel.GEMINI_AUTO.modelId)
+
         val now = System.currentTimeMillis()
         if (
+            !preferStreamingFemaleForLive &&
             humanVoiceInChat &&
             geminiVoiceName.isNotBlank() &&
             geminiVoiceModel != GeminiVoiceModel.GOOGLE_ONLINE.modelId &&
@@ -919,12 +934,15 @@ class HumuVoiceManager(private val context: Context) {
             )
         }.toString()
 
+        val cleanKey = SecretSanitizer.sanitizeApiKey(apiKey)
+        if (cleanKey.isBlank()) return null
+
         for (modelId in ttsModels) {
             try {
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
                 val req = Request.Builder()
                     .url(url)
-                    .header("x-goog-api-key", apiKey.trim())
+                    .header("x-goog-api-key", cleanKey)
                     .post(bodyJson.toRequestBody("application/json".toMediaType()))
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -1268,9 +1286,9 @@ class HumuVoiceManager(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageMode.speechLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 380L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 260L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 220L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 260L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 180L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 180L)
                 if (preferOffline) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
