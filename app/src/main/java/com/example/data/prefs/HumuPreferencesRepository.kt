@@ -34,7 +34,7 @@ enum class BrainEngine(val title: String, val shortLabel: String, val subtitle: 
     AUTO_HYBRID(
         "Auto - always the newest",
         "Auto - always the newest",
-        "Gemini + Groq Hybrid — fastest speed & smartest brain"
+        "Gemini full brain + Groq fast voice (Whisper STT)"
     ),
     HUMU_CLOUD(
         "HUMU Cloud (Gemini)",
@@ -47,9 +47,9 @@ enum class BrainEngine(val title: String, val shortLabel: String, val subtitle: 
         "Uses your personal Gemini API key"
     ),
     GROQ_FAST(
-        "Groq Ultra-Fast",
-        "Groq Ultra-Fast",
-        "Uses your Groq API key(s) (Llama 3.3 / 4)"
+        "Groq Override (Backup Brain)",
+        "Groq Override",
+        "Optional override: use Groq Llama instead of Gemini"
     ),
     OFFLINE_LOCAL(
         "Offline Brain",

@@ -141,6 +141,9 @@ data class ApiKeyTestResult(
 
 class HumuBrainRepository(private val context: Context) {
 
+    @Volatile
+    private var firebaseAppCheckBlocked: Boolean = false
+
     private val baseHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -482,87 +485,71 @@ class HumuBrainRepository(private val context: Context) {
         val hasGroq = SecretSanitizer.sanitizeCommaSeparatedKeys(settings.groqApiKey).isNotBlank()
         val hasCustomGemini = SecretSanitizer.sanitizeApiKey(settings.customGeminiApiKey).isNotBlank()
 
-        val preferGroqFirst = shouldPreferGroqInHybrid(
-            hasGroq = hasGroq,
-            hasCustomGemini = hasCustomGemini,
-            isVoiceTurn = isVoiceTurn,
-            userMessage = userMessage
-        )
-
-        var groqErr: AiProviderException? = null
         var customGeminiErr: AiProviderException? = null
+        var groqErr: AiProviderException? = null
 
-        if (preferGroqFirst) {
-            try {
-                val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn = true)
-                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AiProviderException) {
-                groqErr = e
-                Log.w(TAG, "Hybrid Groq fast-path failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
-            } catch (e: Exception) {
-                groqErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Groq", null, SecretSanitizer.redactSecrets(e.message), e)
-            }
-            return fallbackToGeminiOrThrow(userMessage, history, settings, systemPrompt, isVoiceTurn, groqErr)
-        }
-
+        // Gemini is ALWAYS the full brain (for both chat & live voice); Groq powers fast Whisper STT
+        // and only acts as backup brain if Gemini is unavailable or rate-limited.
         if (hasCustomGemini) {
             try {
                 val res = callCustomGeminiRest(userMessage, history, settings, systemPrompt, isVoiceTurn)
-                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+                return res.copy(engineLabel = "Gemini Brain • ${res.engineLabel}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiProviderException) {
                 customGeminiErr = e
                 Log.w(TAG, "Hybrid Custom Gemini failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
+                if (e.kind == AiFailureKind.INVALID_KEY) {
+                    throw e
+                }
             } catch (e: Exception) {
                 customGeminiErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Gemini", null, SecretSanitizer.redactSecrets(e.message), e)
+            }
+        }
+
+        if (!firebaseAppCheckBlocked) {
+            try {
+                val res = callFirebaseAiLogic(userMessage, history, settings, systemPrompt, isVoiceTurn)
+                return res.copy(engineLabel = "Gemini Brain • ${res.engineLabel}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiProviderException) {
+                if (e.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                    firebaseAppCheckBlocked = true
+                }
+                Log.w(TAG, "Hybrid Firebase Gemini failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
+                if (!hasGroq && customGeminiErr == null && e.kind == AiFailureKind.AUTH_FORBIDDEN) {
+                    throw e
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Hybrid Firebase Gemini failed (${SecretSanitizer.redactSecrets(e.message)})")
             }
         }
 
         if (hasGroq) {
             try {
                 val res = callGroqApi(userMessage, history, settings, systemPrompt, isVoiceTurn)
-                return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
+                return res.copy(engineLabel = "Fallback • ${res.engineLabel}")
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AiProviderException) {
                 groqErr = e
-                Log.w(TAG, "Hybrid Groq secondary failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
+                Log.w(TAG, "Hybrid Groq fallback failed (${e.kind}): ${SecretSanitizer.redactSecrets(e.message)}")
             } catch (e: Exception) {
                 groqErr = AiProviderException(AiFailureKind.SERVER_ERROR, "Groq", null, SecretSanitizer.redactSecrets(e.message), e)
             }
         }
 
-        try {
-            val res = callFirebaseAiLogic(userMessage, history, settings, systemPrompt, isVoiceTurn)
-            return res.copy(engineLabel = "Hybrid • ${res.engineLabel}")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Hybrid Firebase Gemini failed (${SecretSanitizer.redactSecrets(e.message)})")
-            // Surface explicit user-configured key errors rather than masking with Firebase App Check errors
-            val explicitKeyErr = listOfNotNull(customGeminiErr, groqErr).firstOrNull {
-                it.kind == AiFailureKind.INVALID_KEY || it.kind == AiFailureKind.RATE_LIMIT_QUOTA
-            }
-            if (explicitKeyErr != null) {
-                throw explicitKeyErr
-            }
-            val anyConfiguredErr = customGeminiErr ?: groqErr
-            if (anyConfiguredErr != null) {
-                throw anyConfiguredErr
-            }
-            if (e is AiProviderException && (e.kind == AiFailureKind.INVALID_KEY || e.kind == AiFailureKind.AUTH_FORBIDDEN)) {
-                throw e
-            }
-            return OfflineCommandEngine.tryHandleLocally(
-                input = userMessage,
-                bossName = settings.bossName,
-                languageMode = settings.languageMode,
-                forceConversationalFallback = true
-            )!!
+        val anyConfiguredErr = customGeminiErr ?: groqErr
+        if (anyConfiguredErr != null) {
+            throw anyConfiguredErr
         }
+        return OfflineCommandEngine.tryHandleLocally(
+            input = userMessage,
+            bossName = settings.bossName,
+            languageMode = settings.languageMode,
+            forceConversationalFallback = true
+        )!!
     }
 
     private suspend fun fallbackToGeminiOrThrow(
@@ -684,12 +671,14 @@ class HumuBrainRepository(private val context: Context) {
             }
         )
 
-        val maxTok = if (isVoiceTurn) minOf(320, settings.maxOutputTokens) else settings.maxOutputTokens
+        val maxTok = if (isVoiceTurn) minOf(240, settings.maxOutputTokens) else settings.maxOutputTokens
         val client = clientForTimeout(settings.requestTimeoutSec, isVoiceTurn)
         var lastEx: AiProviderException? = null
 
         for ((index, modelId) in candidates.withIndex()) {
-            val is25Model = modelId.startsWith("gemini-2.5", ignoreCase = true)
+            val lowerModel = modelId.lowercase()
+            val supportsZeroThinking = lowerModel.startsWith("gemini-2.5-flash")
+            val is25Pro = lowerModel.startsWith("gemini-2.5-pro")
             for (useStrictConfig in listOf(true, false)) {
                 currentCoroutineContext().ensureActive()
                 val payload = JSONObject().apply {
@@ -698,8 +687,11 @@ class HumuBrainRepository(private val context: Context) {
                     put("generationConfig", JSONObject().apply {
                         if (useStrictConfig) {
                             put("responseMimeType", "application/json")
-                            if (isVoiceTurn && is25Model) {
-                                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                            if (isVoiceTurn) {
+                                when {
+                                    supportsZeroThinking -> put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                                    is25Pro -> put("thinkingConfig", JSONObject().put("thinkingBudget", 128))
+                                }
                             }
                         }
                         put("temperature", settings.temperature.toDouble())
@@ -1127,13 +1119,7 @@ class HumuBrainRepository(private val context: Context) {
             hasCustomGemini: Boolean,
             isVoiceTurn: Boolean,
             userMessage: String
-        ): Boolean {
-            if (!hasGroq || !isVoiceTurn) return false
-            if (hasCustomGemini && com.example.voice.VoiceAudioHelper.isScreenInspectionQuery(userMessage)) {
-                return false
-            }
-            return true
-        }
+        ): Boolean = false
 
         internal fun readBoundedBody(body: ResponseBody?, maxBytes: Int = MAX_HTTP_RESPONSE_BYTES): String {
             if (body == null) return ""

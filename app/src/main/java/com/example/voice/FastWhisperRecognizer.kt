@@ -369,7 +369,7 @@ class FastWhisperRecognizer(
         private const val SAMPLE_RATE_HZ = 16_000
         private const val FRAME_SAMPLES = 512 // 32ms per frame at 16kHz
         private const val PRE_ROLL_FRAMES = 6 // ~192ms leading speech context
-        private const val TRAILING_SILENCE_STOP_MS = 290L
+        private const val TRAILING_SILENCE_STOP_MS = 270L
         private const val MIN_SPEECH_DURATION_MS = 180L
         private const val IDLE_NO_SPEECH_TIMEOUT_MS = 5_500L
         private const val MAX_UTTERANCE_MS = 12_000L

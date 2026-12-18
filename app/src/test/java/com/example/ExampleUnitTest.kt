@@ -473,8 +473,8 @@ class ExampleUnitTest {
     assertTrue(com.example.voice.VoiceAudioHelper.isScreenInspectionQuery("Please scroll down"))
     assertFalse(com.example.voice.VoiceAudioHelper.isScreenInspectionQuery("আজকে বাংলাদেশের সময় কত"))
 
-    // Normal conversational voice turns always prefer Groq when Voice keys are configured
-    assertTrue(
+    // Gemini is ALWAYS the full brain in Hybrid mode (Groq handles fast Whisper voice STT + fallback)
+    assertFalse(
       HumuBrainRepository.shouldPreferGroqInHybrid(
         hasGroq = true,
         hasCustomGemini = true,
@@ -482,7 +482,6 @@ class ExampleUnitTest {
         userMessage = "তুমি কেমন আছো হুমু?"
       )
     )
-    // Screen inspection voice queries defer to custom Gemini first when custom Gemini is configured
     assertFalse(
       HumuBrainRepository.shouldPreferGroqInHybrid(
         hasGroq = true,
@@ -491,8 +490,7 @@ class ExampleUnitTest {
         userMessage = "স্ক্রিনে কী লেখা আছে পড়ে শোনাও"
       )
     )
-    // Without custom Gemini, Groq still handles voice screen queries fast
-    assertTrue(
+    assertFalse(
       HumuBrainRepository.shouldPreferGroqInHybrid(
         hasGroq = true,
         hasCustomGemini = false,
